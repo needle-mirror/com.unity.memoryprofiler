@@ -90,9 +90,9 @@ namespace Unity.MemoryProfiler.Editor.Format.QueriedSnapshot
             BlockSectionVersion = 0x20170724
         }
 
-        static ProfilerMarker s_Open = new ProfilerMarker("QueriedSnapshot.FileReader.Open");
-        static ProfilerMarker s_Read = new ProfilerMarker("QueriedSnapshot.Filereader.Read");
-        static ProfilerMarker s_AsyncRead = new ProfilerMarker("QueriedSnapshot.Filereader.AsyncRead");
+        static readonly ProfilerMarker s_Open = new ProfilerMarker("QueriedSnapshot.FileReader.Open");
+        static readonly ProfilerMarker s_Read = new ProfilerMarker("QueriedSnapshot.Filereader.Read");
+        static readonly ProfilerMarker s_AsyncRead = new ProfilerMarker("QueriedSnapshot.Filereader.AsyncRead");
 
         FormatVersion m_Version;
         LowLevelFileReader m_FileReader;

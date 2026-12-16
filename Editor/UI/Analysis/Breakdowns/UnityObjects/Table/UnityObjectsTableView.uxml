@@ -25,7 +25,7 @@
                 </engine:SortColumnDescriptions>
             </engine:MultiColumnTreeView>
             <Unity.MemoryProfiler.Editor.UI:PaginationControl name="unity-objects-table-view__pager" class="unity-objects-table-view__pager"/>
-            <editor:Toolbar name="unity-objects-table-view__toolbar">
+            <editor:Toolbar name="unity-objects-table-view__toolbar" class="table-view-base__footer-toolbar">
                 <engine:VisualElement class="table-view-base__footer-toolbar__group table-view-base__footer-toolbar__rebuild-options">
                     <engine:Toggle name="unity-objects-table-view__toolbar__flatten-toggle"/>
                     <engine:Toggle name="unity-objects-table-view__toolbar__duplicates-toggle"/>

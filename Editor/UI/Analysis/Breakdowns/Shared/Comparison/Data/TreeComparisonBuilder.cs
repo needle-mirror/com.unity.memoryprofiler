@@ -33,6 +33,15 @@ namespace Unity.MemoryProfiler.Editor.UI
             return (item.Name, string.Empty);
         }
 
+        sealed class OrdinalStringPairComparer : IComparer<(string, string)>
+        {
+            public int Compare((string, string) x, (string, string) y)
+            {
+                var result = string.CompareOrdinal(x.Item1, y.Item1);
+                return result != 0 ? result : string.CompareOrdinal(x.Item2, y.Item2);
+            }
+        }
+
         /// <summary>
         /// Overload that defaults to using <see cref="GetComparisonKeyWithManagedTypeAssemblyCollisionCheck{T}"/> with a dual string tuple for differentiating managed types.
         /// </summary>
@@ -54,7 +63,7 @@ namespace Unity.MemoryProfiler.Editor.UI
                 snapshotA,
                 snapshotB,
                 GetComparisonKeyWithManagedTypeAssemblyCollisionCheck,
-                Comparer<(string, string)>.Default,
+                new OrdinalStringPairComparer(),
                 extraDataHasChanged,
                 aggregateExtraDataFromChildren);
         }
@@ -169,6 +178,10 @@ namespace Unity.MemoryProfiler.Editor.UI
                 ? new Comparison<TreeViewItemData<TBaseModelTreeItemData>>((x, y) => keyComparer.Compare(getComparisonKeyA(x.data), getComparisonKeyB(y.data)))
                 : sortByNameComparison;
 
+            var sortBuffer = new TreeModelUtility.KeySortBuffer<TreeViewItemData<TBaseModelTreeItemData>, TComparableKey>();
+            Func<TreeViewItemData<TBaseModelTreeItemData>, TComparableKey> sortKeyA = useCustomKeys ? item => getComparisonKeyA(item.data) : null;
+            Func<TreeViewItemData<TBaseModelTreeItemData>, TComparableKey> sortKeyB = useCustomKeys ? item => getComparisonKeyB(item.data) : null;
+
             var cachedMatchingListForItemsWithNameInA = new List<TreeViewItemData<TBaseModelTreeItemData>>();
             var cachedMatchingListForItemsWithNameInB = new List<TreeViewItemData<TBaseModelTreeItemData>>();
 
@@ -181,8 +194,16 @@ namespace Unity.MemoryProfiler.Editor.UI
 
                 var childrenA = (List<TreeViewItemData<TBaseModelTreeItemData>>)itemA.children ?? new List<TreeViewItemData<TBaseModelTreeItemData>>();
                 var childrenB = (List<TreeViewItemData<TBaseModelTreeItemData>>)itemB.children ?? new List<TreeViewItemData<TBaseModelTreeItemData>>();
-                TreeModelUtility.SortCancellable(childrenA, sortByKeyComparisonA, cancellationToken);
-                TreeModelUtility.SortCancellable(childrenB, sortByKeyComparisonB, cancellationToken);
+                if (useCustomKeys)
+                {
+                    TreeModelUtility.SortByKeyCancellable(childrenA, sortKeyA, keyComparer, cancellationToken, sortBuffer);
+                    TreeModelUtility.SortByKeyCancellable(childrenB, sortKeyB, keyComparer, cancellationToken, sortBuffer);
+                }
+                else
+                {
+                    TreeModelUtility.SortCancellable(childrenA, sortByNameComparison, cancellationToken);
+                    TreeModelUtility.SortCancellable(childrenB, sortByNameComparison, cancellationToken);
+                }
 
                 MatchSortedItems(
                     childrenA,
@@ -190,8 +211,13 @@ namespace Unity.MemoryProfiler.Editor.UI
                     matchComparison,
                     withinAComparison: sortByKeyComparisonA,
                     withinBComparison: sortByKeyComparisonB,
-                    (itemsA, itemsB) =>
+                    (matchedItemsA, matchedItemsB) =>
                     {
+                        var itemsA = matchedItemsA;
+                        var itemsB = matchedItemsB;
+                        NestLeavesUnderSameNamedGroup(ref itemsA, itemsB);
+                        NestLeavesUnderSameNamedGroup(ref itemsB, matchedItemsA);
+
                         // We make an assumption that any items with children (non-leaf items) have an exclusive size/count of zero, i.e only leaf nodes have a non-zero exclusive size/count. This means the sizes/counts of non-leaf items are derived entirely from the sum of their children. This allows us to filter the tree later, calculating inclusive size/count per item for display.
                         var exclusiveSizeInA = new MemorySize();
                         var exclusiveCountInA = 0U;
@@ -245,7 +271,7 @@ namespace Unity.MemoryProfiler.Editor.UI
                             treeNodeIdsB,
                             treeId,
                             comparisonSourceIndex);
-                        var outputNode = new Node<TBaseModel, TBaseModelTreeItemData, TModelSpecificData>(parentOutputNode, data, getExtraData != null ? getExtraData(itemsA, itemsB) : default);
+                        var outputNode = new Node<TBaseModel, TBaseModelTreeItemData, TModelSpecificData>(parentOutputNode, data, getExtraData != null ? getExtraData(matchedItemsA, matchedItemsB) : default);
                         parentOutputNode.Children.Add(outputNode);
 
                         var a = itemsA.FirstOrDefault();
@@ -265,6 +291,55 @@ namespace Unity.MemoryProfiler.Editor.UI
             }
 
             return new List<Node<TBaseModel, TBaseModelTreeItemData, TModelSpecificData>>(rootOutputNode.Children);
+        }
+
+        /// <summary>
+        /// Leaves that share a key with a group, on the same side or on the other side, are placed as children of that group.
+        /// A side that only has leaves gets a wrapper node holding them as children, so that both sides drill down alike.
+        /// </summary>
+        static void NestLeavesUnderSameNamedGroup<T>(ref List<TreeViewItemData<T>> items, List<TreeViewItemData<T>> itemsOnOtherSide)
+            where T : IPrivateComparableItemData
+        {
+            var groupIndex = -1;
+            var hasLeaf = false;
+            for (var i = 0; i < items.Count; i++)
+            {
+                if (items[i].hasChildren)
+                {
+                    if (groupIndex < 0)
+                        groupIndex = i;
+                }
+                else
+                    hasLeaf = true;
+            }
+
+            if (groupIndex >= 0 && hasLeaf)
+            {
+                var host = items[groupIndex];
+                var children = new List<TreeViewItemData<T>>(host.children);
+                var result = new List<TreeViewItemData<T>>(items.Count);
+                for (var i = 0; i < items.Count; i++)
+                {
+                    if (i == groupIndex)
+                        result.Add(default);
+                    else if (items[i].hasChildren)
+                        result.Add(items[i]);
+                    else
+                        children.Add(items[i]);
+                }
+                result[groupIndex] = new TreeViewItemData<T>(host.id, host.data, children);
+                items = result;
+            }
+            else if (groupIndex < 0 && items.Count > 0)
+            {
+                foreach (var otherItem in itemsOnOtherSide)
+                {
+                    if (!otherItem.hasChildren)
+                        continue;
+                    items = new List<TreeViewItemData<T>> { new TreeViewItemData<T>(items[0].id, items[0].data, new List<TreeViewItemData<T>>(items)) };
+                    return;
+                }
+            }
         }
 
         // Matches the items with the same key in both input lists, A and B. The 'match' action will be invoked for every match discovered, including exclusive items, and passed all matched items from both A and B. The input lists must be sorted by their respective key.

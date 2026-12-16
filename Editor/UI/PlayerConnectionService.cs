@@ -34,6 +34,8 @@ namespace Unity.MemoryProfiler.Editor
         double m_TimestamprOfLastSnapshotReceived;
         const double k_TimeOutForScreenshots = 60;
 
+        readonly CaptureTargetResetTracker m_TargetResetTracker = new CaptureTargetResetTracker();
+
         public PlayerConnectionService(EditorWindow window, ISnapshotDataService snapshotDataService)
         {
             m_Window = window;
@@ -52,6 +54,7 @@ namespace Unity.MemoryProfiler.Editor
         public string PlayerConnectionName => m_ConnectionDisplayName;
         public bool IsConnectedToEditor => m_PlayerConnectionState?.connectedToTarget == ConnectionTarget.Editor;
         internal bool IsCaptureInProgress => m_CaptureInProgress;
+        ConnectionTarget CurrentTarget => m_PlayerConnectionState?.connectedToTarget ?? default;
 
         public void ShowPlayerConnectionSelection(Rect rect)
         {
@@ -72,6 +75,12 @@ namespace Unity.MemoryProfiler.Editor
                 return;
             }
 
+            if (!ConfirmCaptureAfterTargetReset())
+            {
+                GUIUtility.ExitGUI();
+                return;
+            }
+
             if (Application.isBatchMode || EditorUtilityCompatibilityHelper.DisplayDecisionDialogWithOptOut(TextContent.HeapWarningWindowTitle,
                 TextContent.HeapWarningWindowContent, TextContent.HeapWarningWindowOK, TextContent.HeapWarningWindowCancel,
                 EditorUtilityCompatibilityHelper.DialogOptOutDecisionType.ForThisMachine, MemoryProfilerSettings.HeapWarningWindowOptOutKey))
@@ -80,6 +89,17 @@ namespace Unity.MemoryProfiler.Editor
                 EditorCoroutineUtility.StartCoroutine(DelayedSnapshotRoutine(), m_Window);
             }
             GUIUtility.ExitGUI();
+        }
+
+        bool ConfirmCaptureAfterTargetReset()
+        {
+            if (!m_TargetResetTracker.ShouldConfirmCapture(CurrentTarget))
+                return true;
+
+            return Application.isBatchMode || EditorUtilityCompatibilityHelper.DisplayDecisionDialogWithOptOut(
+                TextContent.CaptureEditorAfterTargetResetTitle, TextContent.CaptureEditorAfterTargetResetMessage,
+                TextContent.CaptureEditorAfterTargetResetOK, TextContent.CaptureEditorAfterTargetResetCancel,
+                EditorUtilityCompatibilityHelper.DialogOptOutDecisionType.ForThisSession, MemoryProfilerSettings.CaptureEditorAfterTargetResetOptOutKey);
         }
 
         void StartedCompilationCallback(object msg)
@@ -103,6 +123,7 @@ namespace Unity.MemoryProfiler.Editor
                     m_ConnectionName = m_PlayerConnectionState.connectionName;
                     PlayerConnectionChanged.Invoke();
                 }
+
                 yield return null;
             }
         }
@@ -130,6 +151,8 @@ namespace Unity.MemoryProfiler.Editor
                 m_ScreenshotInProgress = true;
 
                 using var capturedSnapshotEvent = MemoryProfilerAnalytics.BeginCapturedSnapshotEvent();
+
+                m_TargetResetTracker.OnCaptureStarted(CurrentTarget);
 
                 if (m_PlayerConnectionState.connectedToTarget == ConnectionTarget.Editor)
                 {

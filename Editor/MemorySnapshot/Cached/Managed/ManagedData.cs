@@ -36,8 +36,6 @@ namespace Unity.MemoryProfiler.Editor
         public ref AddressToManagedIndexHashMap MangedObjectIndexByAddress => ref m_MangedObjectIndexByAddress;
         public BlockList<ManagedConnection> Connections { private set; get; }
         public ulong ManagedObjectMemoryUsage { private set; get; }
-        public ulong ActiveHeapMemoryUsage { private set; get; }
-        public ulong ActiveHeapMemoryEmptySpace { private set; get; }
         // ConnectionsToMappedToSourceIndex and ConnectionsFromMappedToSourceIndex are derived structure used in accelerating searches in the details view
         ConnectionsHashMap m_ConnectionsToMappedToSourceIndex;
         public ref ConnectionsHashMap ConnectionsToMappedToSourceIndex => ref m_ConnectionsToMappedToSourceIndex;
@@ -168,11 +166,7 @@ namespace Unity.MemoryProfiler.Editor
             var totalManagedObjectsCount = ManagedObjects.Count;
             ManagedObjectMemoryUsage = 0;
             if (managedMemorySections.Count <= 0)
-            {
-                ActiveHeapMemoryUsage = 0;
-
                 return;
-            }
 
             var tableEntryNames = snapshot.TableEntryNames;
             var typeDescriptions = snapshot.TypeDescriptions;
@@ -180,19 +174,11 @@ namespace Unity.MemoryProfiler.Editor
             var charArrayTypeIndex = typeDescriptions.ITypeCharArray;
             var vmInfo = snapshot.VirtualMachineInformation;
 
-            var activeHeapSectionStartAddress = managedMemorySections.StartAddress[managedMemorySections.FirstAssumedActiveHeapSectionIndex];
-            var activeHeapSectionEndAddress = managedMemorySections.StartAddress[managedMemorySections.LastAssumedActiveHeapSectionIndex] + managedMemorySections.SectionSize[managedMemorySections.LastAssumedActiveHeapSectionIndex];
-
             for (long i = 0; i < totalManagedObjectsCount; i++)
             {
                 ref readonly var managedObject = ref ManagedObjects[i];
                 var size = (ulong)managedObject.Size;
                 ManagedObjectMemoryUsage += size;
-
-                if (managedObject.PtrObject > activeHeapSectionStartAddress && managedObject.PtrObject < activeHeapSectionEndAddress)
-                {
-                    ActiveHeapMemoryUsage += size;
-                }
 
                 if (tableEntryNames == null)
                     continue;
@@ -226,10 +212,6 @@ namespace Unity.MemoryProfiler.Editor
                     }
                 }
             }
-            ActiveHeapMemoryEmptySpace = managedMemorySections.StartAddress[managedMemorySections.LastAssumedActiveHeapSectionIndex]
-                + managedMemorySections.SectionSize[managedMemorySections.LastAssumedActiveHeapSectionIndex]
-                - managedMemorySections.StartAddress[managedMemorySections.FirstAssumedActiveHeapSectionIndex]
-                - ActiveHeapMemoryUsage;
         }
 
         internal void FinishedCrawling()

@@ -28,3 +28,8 @@
     -unity-text-align: middle-right;
     padding-right: 8px;
 }
+
+.memory-map-breakdown-view__tree-view__size.dual-size-cell
+{
+    justify-content: flex-end;
+}

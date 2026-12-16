@@ -1,24 +1,114 @@
 using System;
 using System.Collections.Generic;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+#if !UNMANAGED_NATIVE_HASHMAP_AVAILABLE
+using SiteIdToCallstackIndex = Unity.MemoryProfiler.Editor.Containers.CollectionsCompatibility.NativeHashMap<ulong, long>;
+#else
+using SiteIdToCallstackIndex = Unity.Collections.NativeHashMap<ulong, long>;
+#endif
 using Unity.MemoryProfiler.Editor.Containers;
-using Unity.MemoryProfiler.Editor.Diagnostics;
 using Unity.MemoryProfiler.Editor.UIContentData;
 using UnityEditor;
+using UnityEngine;
 using static Unity.MemoryProfiler.Editor.CachedSnapshot;
+using System.Runtime.CompilerServices;
+using static Unity.MemoryProfiler.Editor.UI.SelectedItemDetailsPanel;
+using Unity.MemoryProfiler.Editor.Diagnostics;
 
 namespace Unity.MemoryProfiler.Editor.UI
 {
-    internal class SelectedItemDetailsForTypesAndObjects
+    internal class SelectedItemDetailsForTypesAndObjects : IDisposable
     {
         // The unique refcount is currently not flat out available for all objects after crawling and would require further processing, wheras managedObjectInfo.RefCount IS available.
         // We currently don't need the refcount at scale, e.g. in a table column, but just in the Selected Item details, where it is more helpfull to match the Reference list count above it.
         // Keeping this option open in case this changes and reworking the refcount to work at scale turns out not to scale too well when we do need that refcount statt
         const bool k_UseUniqueRefCountInUI = true;
+        /// <summary>
+        /// The number of unique call stacks per native root is unknown up front. Cases of several thousand allocations
+        /// with two-digit unique call stacks are not uncommon, so assume a reasonable count that won't over-reserve.
+        /// </summary>
+        const int k_AssumedDefaultCallstackCount = 10;
+        /// <summary>
+        /// Below this many native allocations, scanning them for a selection's call stacks is cheaper than the hop to a worker and back.
+        /// </summary>
+        const long k_DefaultMaxAllocationCountToBuildCallStacksSynchronously = 1_000_000;
+        internal long MaxAllocationCountToBuildCallStacksSynchronously { get; set; } = k_DefaultMaxAllocationCountToBuildCallStacksSynchronously;
+
+        internal class RegionAllocationInfo
+        {
+            public string RegionName;
+            public ulong FirstAddress;
+            public ulong AccumulatedSize;
+            public long AllocationCount;
+            public List<ulong> AdditionalAddresses;
+        }
+
+        internal readonly struct CallStackTextOptions
+        {
+            public readonly bool Clickable;
+            public readonly bool Simplify;
+            public readonly bool IsProSkin;
+            public readonly bool ShowAddresses;
+            public CallStackTextOptions(bool clickable, bool simplify, bool isProSkin, bool showAddresses)
+            {
+                Clickable = clickable;
+                Simplify = simplify;
+                IsProSkin = isProSkin;
+                ShowAddresses = showAddresses;
+            }
+        }
+
+        internal struct CallStackDisplayInfo
+        {
+            /// <summary>
+            /// The first frame of the call stack that is not allocator code, or the memory label if there is none.
+            /// </summary>
+            public string Title;
+            public string SummaryLabelContent => string.Format(TextContent.CallStackSummaryFormat, EditorUtility.FormatBytes((long)TotalAccumulatedSize), TotalAllocationCount);
+            public string MemLabel;
+            public ulong TotalAccumulatedSize;
+            public long TotalAllocationCount;
+            public string CallStackText;
+            public List<KeyValuePair<int, string>> FileLinkHashes;
+            public long SiteIndex;
+            public CallStackTextOptions TextOptions;
+            public int FirstRegionIndex;
+            public Dictionary<int, RegionAllocationInfo> RegionAllocations;
+            public readonly void AppendRegionAndCallstackInfo(StringBuilder contentBuilder)
+            {
+                contentBuilder.AppendFormat(TextContent.CallStackMemoryLabelLineFormat, MemLabel);
+                contentBuilder.Append('\n');
+                AppendRegionLine(contentBuilder, RegionAllocations[FirstRegionIndex]);
+                foreach (var kvp in RegionAllocations)
+                {
+                    if (kvp.Key != FirstRegionIndex)
+                        AppendRegionLine(contentBuilder, kvp.Value);
+                }
+                while (contentBuilder.Length > 0 && contentBuilder[contentBuilder.Length - 1] == '\n')
+                    --contentBuilder.Length;
+                contentBuilder.Append(CallStackText);
+            }
+        }
+
+        /// <summary>
+        /// Callstack group view state, preserved across toggle rebuilds for the same selection.
+        /// On a new item selection it is cleared out together with the UI state and GC.Collect; on a toggle rebuild it is updated in-place.
+        /// </summary>
+        class CallstackGroupViewState
+        {
+            public List<CallStackDisplayInfo> Texts;
+            public List<DynamicReplacableElement> FoldoutElements;
+            public SourceIndex Source;
+        }
 
         ObjectData m_CurrentSelectionObjectData;
         CachedSnapshot m_CachedSnapshot;
         SelectedItemDetailsPanel m_UI;
+        CancellationTokenSource m_CallStackBuildCancellation;
+        Task m_CallstackWorkerTask;
+        int m_CallStackBuildGeneration;
 
         string k_StatusLabelText = TextContent.StatusRowLabel;
         string k_HintLabelText = TextContent.HintRowLabel;
@@ -31,6 +121,7 @@ namespace Unity.MemoryProfiler.Editor.UI
 
         public void SetSelection(CachedSnapshot.SourceIndex source, string fallbackName = null, string fallbackDescription = null, long childCount = -1)
         {
+            CancelCallStackBuildIfRunning();
             m_CurrentSelectionObjectData = ObjectData.FromSourceLink(m_CachedSnapshot, source);
             var type = UnifiedTypeAndName.GetTypeInfoForObjectData(m_CachedSnapshot, m_CurrentSelectionObjectData);
             switch (source.Id)
@@ -38,10 +129,14 @@ namespace Unity.MemoryProfiler.Editor.UI
                 case CachedSnapshot.SourceIndex.SourceId.NativeObject:
                 case CachedSnapshot.SourceIndex.SourceId.ManagedObject:
                     HandleObjectDetails(type, source.Id);
+                    AddNoteInfoBox(fallbackDescription);
                     break;
                 case CachedSnapshot.SourceIndex.SourceId.GfxResource:
                     if (m_CurrentSelectionObjectData.IsValid)
+                    {
                         HandleObjectDetails(type);
+                        AddNoteInfoBox(fallbackDescription);
+                    }
                     else
                         HandleGfxResourceDetails(source, fallbackName, fallbackDescription);
                     break;
@@ -67,6 +162,18 @@ namespace Unity.MemoryProfiler.Editor.UI
                 default:
                     break;
             }
+        }
+
+        void AddNoteInfoBox(string note)
+        {
+            if (string.IsNullOrEmpty(note))
+                return;
+
+            m_UI.AddInfoBox(SelectedItemDetailsPanel.GroupNameBasic, new InfoBox()
+            {
+                IssueLevel = (InfoBox.IssueType)SnapshotIssuesModel.IssueLevel.Info,
+                Message = note,
+            });
         }
 
         internal void HandleTypeDetails(UnifiedTypeAndName type)
@@ -193,6 +300,8 @@ namespace Unity.MemoryProfiler.Editor.UI
                 }
             }
 
+            AddNoteInfoBox(fallbackDescription);
+
             ObjectConnection.GetAllReferencingObjects(m_CachedSnapshot, source, references);
             m_UI.AddDynamicElement(SelectedItemDetailsPanel.GroupNameBasic, TextContent.NativeSizeRowLabel, EditorUtility.FormatBytes(nativeSize), $"{nativeSize:N0} B");
             if (MemoryProfilerSettings.FeatureFlags.ShowFoundReferencesForNativeAllocations_2024_10)
@@ -237,45 +346,49 @@ namespace Unity.MemoryProfiler.Editor.UI
             }
         }
 
+        void AddCallStackActionButton(string text, Action onInteraction) =>
+            m_UI.AddDynamicElement(SelectedItemDetailsPanel.GroupNameCallStacks, text, text, options: SelectedItemDynamicElementOptions.Button, onInteraction: onInteraction)
+                ?.ReplaceableElement?.AddToClassList(SelectedItemDetailsPanel.CallStacksActionUssClass);
+
         void AddCallstacksExportAndTreeViewButtons(long rootReferenceId)
         {
             var exportJsonCallstacksButtonText = TextContent.ExportCallstacksJsonButton;
-            m_UI.AddDynamicElement(SelectedItemDetailsPanel.GroupNameCallStacks, exportJsonCallstacksButtonText, exportJsonCallstacksButtonText, options: SelectedItemDynamicElementOptions.Button,
+            AddCallStackActionButton(exportJsonCallstacksButtonText,
                 onInteraction: () =>
                 {
                     ExportUtility.WriteNativeRootCallstackInfoToJson(m_CachedSnapshot, rootReferenceId);
                 });
 
             var exportJsonInvertedCallstacksButtonText = TextContent.ExportInvertedCallstacksJsonButton;
-            m_UI.AddDynamicElement(SelectedItemDetailsPanel.GroupNameCallStacks, exportJsonInvertedCallstacksButtonText, exportJsonInvertedCallstacksButtonText, options: SelectedItemDynamicElementOptions.Button,
+            AddCallStackActionButton(exportJsonInvertedCallstacksButtonText,
                 onInteraction: () =>
                 {
                     ExportUtility.WriteNativeRootCallstackInfoToJson(m_CachedSnapshot, rootReferenceId, invertedCallstacks: true);
                 });
 
             var exportCsvCallstacksButtonText = TextContent.ExportCallstacksCsvButton;
-            m_UI.AddDynamicElement(SelectedItemDetailsPanel.GroupNameCallStacks, exportCsvCallstacksButtonText, exportCsvCallstacksButtonText, options: SelectedItemDynamicElementOptions.Button,
+            AddCallStackActionButton(exportCsvCallstacksButtonText,
                 onInteraction: () =>
                 {
                     ExportUtility.WriteNativeRootCallstackInfoToCsv(m_CachedSnapshot, rootReferenceId);
                 });
 
             var exportCsvInvertedCallstacksButtonText = TextContent.ExportInvertedCallstacksCsvButton;
-            m_UI.AddDynamicElement(SelectedItemDetailsPanel.GroupNameCallStacks, exportCsvInvertedCallstacksButtonText, exportCsvInvertedCallstacksButtonText, options: SelectedItemDynamicElementOptions.Button,
+            AddCallStackActionButton(exportCsvInvertedCallstacksButtonText,
                 onInteraction: () =>
                 {
                     ExportUtility.WriteNativeRootCallstackInfoToCsv(m_CachedSnapshot, rootReferenceId, invertedCallstacks: true);
                 });
 
             var openCallstacksButtonText = TextContent.OpenCallstacksTableButton;
-            m_UI.AddDynamicElement(SelectedItemDetailsPanel.GroupNameCallStacks, openCallstacksButtonText, openCallstacksButtonText, options: SelectedItemDynamicElementOptions.Button,
+            AddCallStackActionButton(openCallstacksButtonText,
                 onInteraction: () =>
                 {
                     ExportUtility.OpenCallstacksWindowForNativeRoot(m_CachedSnapshot, rootReferenceId);
                 });
 
             var openInvertedCallstacksButtonText = TextContent.OpenInvertedCallstacksTableButton;
-            m_UI.AddDynamicElement(SelectedItemDetailsPanel.GroupNameCallStacks, openInvertedCallstacksButtonText, openInvertedCallstacksButtonText, options: SelectedItemDynamicElementOptions.Button,
+            AddCallStackActionButton(openInvertedCallstacksButtonText,
                 onInteraction: () =>
                 {
                     ExportUtility.OpenCallstacksWindowForNativeRoot(m_CachedSnapshot, rootReferenceId, invertedCallstacks: true);
@@ -325,13 +438,18 @@ namespace Unity.MemoryProfiler.Editor.UI
             var accumultatedSize = (long)m_CachedSnapshot.NativeRootReferences.AccumulatedSize[source.Index];
             m_UI.AddDynamicElement(SelectedItemDetailsPanel.GroupNameBasic, TextContent.SizeRowLabel, EditorUtility.FormatBytes(accumultatedSize), $"{accumultatedSize:N0} B");
 
+            if (m_CachedSnapshot.NativeCallstackSymbols.Count > 0)
+            {
+                var rootId = m_CachedSnapshot.NativeRootReferences.Id[source.Index];
+                AddNativeSplitByMemlabelAsBasiceGroupSizeUILines(rootId, isLast: true);
+            }
             if (childCount > 0)
                 m_UI.AddDynamicElement(SelectedItemDetailsPanel.GroupNameBasic, TextContent.ChildCountRowLabel, childCount.ToString());
 
             if (MemoryProfilerSettings.FeatureFlags.EnableDynamicAllocationBreakdown_2024_10)
             {
                 var listOfRootNames = MemoryProfilerSettings.AllocationRootsToSplit;
-                var areaAndObjectName = $"{areaName}:{objectName}";
+                var areaAndObjectName = AllocationRootNameUtility.Compose(areaName, objectName);
                 var alreadySplit = false;
                 var addButton = true;
 
@@ -386,7 +504,7 @@ namespace Unity.MemoryProfiler.Editor.UI
         {
             var list = new List<string>(MemoryProfilerSettings.AllocationRootsToSplit);
             GetRootReferenceName(m_CachedSnapshot, source, out var areaName, out var objectName);
-            var areaAndObjectName = $"{areaName}:{objectName}";
+            var areaAndObjectName = AllocationRootNameUtility.Compose(areaName, objectName);
             if (addToListToSplit)
             {
                 if (list.Contains(areaAndObjectName))
@@ -779,7 +897,49 @@ namespace Unity.MemoryProfiler.Editor.UI
 
         private void AddBasicGroupSizeUILine(string description, ulong value, string tooltipMessage = "")
         {
-            m_UI.AddDynamicElement(SelectedItemDetailsPanel.GroupNameBasic, description, EditorUtility.FormatBytes((long)value), $"{tooltipMessage} {value:N0} B");
+            m_UI.AddDynamicElement(SelectedItemDetailsPanel.GroupNameBasic, description, EditorUtility.FormatBytes((long)value), $"{value:N0} B{(string.IsNullOrEmpty(tooltipMessage) ? "" : "\n")}{tooltipMessage}");
+        }
+
+        [MethodImpl(MethodImplementationHelper.AggressiveInlining)]
+        private void AddBasicGroupSizeUILine(string description, MemorySize memSize) => AddBasicGroupSizeUILine(description, memSize.Committed, memSize.Resident);
+        private void AddBasicGroupSizeUILine(string description, ulong allocated, ulong resident)
+        {
+            m_UI.AddDynamicElement(SelectedItemDetailsPanel.GroupNameBasic, description,
+                EditorUtility.FormatBytes((long)allocated),
+                string.Format(TextContent.SizeTooltipFormat,
+                    EditorUtility.FormatBytes((long)allocated), allocated,
+                    EditorUtility.FormatBytes((long)resident), resident));
+        }
+
+        void AddNativeSplitByMemlabelAsBasiceGroupSizeUILines(long rootId, bool isLast)
+        {
+            var sizeByMemLabel = new Dictionary<SourceIndex, ulong>();
+
+            for (long i = 0; i < m_CachedSnapshot.NativeAllocations.RootReferenceId.Count; i++)
+            {
+                if (m_CachedSnapshot.NativeAllocations.RootReferenceId[i] == rootId)
+                {
+                    var siteId = m_CachedSnapshot.NativeAllocations.AllocationSiteId[i];
+                    var memLabelIndex = m_CachedSnapshot.NativeAllocationSites.GetMemLabel(siteId);
+                    var size = m_CachedSnapshot.NativeAllocations.Size[i];
+                    if (!sizeByMemLabel.TryAdd(memLabelIndex, size))
+                        sizeByMemLabel[memLabelIndex] += size;
+                }
+            }
+            const string kPrefixWithFollowingSizeEntry = "│ ";
+            const string kPrefixWithoutFollowingSizeEntry = "";
+            var prefix = isLast ? kPrefixWithoutFollowingSizeEntry : kPrefixWithFollowingSizeEntry;
+            var sizeOrderedList = new List<KeyValuePair<SourceIndex, ulong>>(sizeByMemLabel);
+            sizeOrderedList.Sort((a, b) => b.Value.CompareTo(a.Value));
+            var count = sizeOrderedList.Count;
+            for (int i = 0; i < count; i++)
+            {
+                var index = sizeOrderedList[i].Key;
+                var size = sizeOrderedList[i].Value;
+                var memLabel = index.GetName(m_CachedSnapshot);
+                var titleText = MultiValueListLabel(memLabel, true, isLast: i == count - 1);
+                AddBasicGroupSizeUILine(prefix + titleText, size, string.Format(TextContent.PerMemLabelTooltipFormat, memLabel));
+            }
         }
 
         internal void HandleUnityObjectDetails(UnifiedUnityObjectInfo selectedUnityObject, CachedSnapshot.SourceIndex.SourceId? rowHalf = null)
@@ -798,42 +958,64 @@ namespace Unity.MemoryProfiler.Editor.UI
                     new SourceIndex(SourceIndex.SourceId.NativeObject, selectedUnityObject.NativeObjectIndex))
                 : ObjectStatus.None;
 
-            var nativeSize = rootSize.NativeSize.Committed;
-            var managedSize = selectedUnityObject.HasManagedSide ? selectedUnityObject.ManagedSize : 0;
+            var nativeSize = rootSize.NativeSize;
 
-            var graphicsSize = rootSize.GfxSize.Committed;
+            var managedSize = rootSize.ManagedSize;
+            if (selectedUnityObject.HasManagedSide && !selectedUnityObject.HasNativeSide)
+                managedSize = new MemorySize((ulong)selectedUnityObject.ManagedSize, (ulong)selectedUnityObject.ManagedSize);
+            if (selectedUnityObject.HasManagedSide && rootSize.ManagedSize.Committed > 0
+                && rootSize.ManagedSize.Committed != (ulong)selectedUnityObject.ManagedSize)
+            {
+                // The object's own ManagedSize (calculated based on the type size and potential array value/char count)
+                // should match the rootSize.ManagedSize.Committed value which is based on the Memory Entries Map.
+                // If they don't match, it means there is some inconsistency in the snapshot data or processing that should be examined.
+                m_UI.AddDynamicElement(SelectedItemDetailsPanel.GroupNameBasic, TextContent.BugRowLabel,
+                    string.Format(TextContent.ManagedSizeMismatchMessage,
+                        EditorUtility.FormatBytes(selectedUnityObject.ManagedSize),
+                        EditorUtility.FormatBytes((long)rootSize.ManagedSize.Committed)));
+            }
 
-            bool multipleSizesToDisplay = (nativeSize > 0 ? 1 : 0) + (graphicsSize > 0 ? 1 : 0) + (managedSize > 0 ? 1 : 0) > 1;
-            var totalAllocated = nativeSize;
+            var graphicsSize = rootSize.GfxSize;
+
+            bool multipleSizesToDisplay = (nativeSize.Committed > 0 ? 1 : 0) + (graphicsSize.Committed > 0 ? 1 : 0) + (managedSize.Committed > 0 ? 1 : 0) > 1;
+            var total = nativeSize;
 
             if (multipleSizesToDisplay)
             {
-                totalAllocated += (ulong)managedSize + graphicsSize;
-                AddBasicGroupSizeUILine(TextContent.TotalAllocatedRowLabel, totalAllocated);
+                total += managedSize + graphicsSize;
+                AddBasicGroupSizeUILine(TextContent.TotalAllocatedRowLabel, total.Committed);
             }
 
-            if (nativeSize > 0)
+            if (nativeSize.Committed > 0)
             {
-                var titleText = MultiValueListLabel(TextContent.NativeSizeRowLabel, multipleSizesToDisplay, isLast: !multipleSizesToDisplay);
+                var multipleTopLevelSizesToDisplay = multipleSizesToDisplay;
+                if (m_CachedSnapshot.NativeCallstackSymbols.Count > 0 && MemoryProfilerSettings.InternalMode)
+                    multipleSizesToDisplay = true;
+                var titleText = MultiValueListLabel(TextContent.NativeSizeRowLabel, multipleTopLevelSizesToDisplay, isLast: !multipleSizesToDisplay);
                 AddBasicGroupSizeUILine(titleText, nativeSize);
+
+                if (m_CachedSnapshot.NativeCallstackSymbols.Count > 0 && MemoryProfilerSettings.InternalMode)
+                {
+                    var rootId = m_CachedSnapshot.NativeObjects.RootReferenceId[selectedUnityObject.NativeObjectIndex];
+                    AddNativeSplitByMemlabelAsBasiceGroupSizeUILines(rootId, isLast: !multipleTopLevelSizesToDisplay);
+                }
             }
 
             if (selectedUnityObject.HasManagedSide)
             {
-                string titleText = MultiValueListLabel(TextContent.ManagedSizeRowLabel, hasMultiple: graphicsSize > 0 || nativeSize > 0, isLast: graphicsSize == 0);
-                AddBasicGroupSizeUILine(titleText, (ulong)selectedUnityObject.ManagedSize);
+                string titleText = MultiValueListLabel(TextContent.ManagedSizeRowLabel, hasMultiple: graphicsSize.Committed > 0 || nativeSize.Committed > 0, isLast: graphicsSize.Committed == 0);
+                AddBasicGroupSizeUILine(titleText, managedSize);
             }
 
-            if (graphicsSize > 0)
+            if (graphicsSize.Committed > 0)
             {
                 var titleText = MultiValueListLabel(TextContent.GraphicsSizeRowLabel, multipleSizesToDisplay, isLast: true);
                 AddBasicGroupSizeUILine(titleText, graphicsSize);
             }
 
-            var totalResidentSize = rootSize.NativeSize.Resident + rootSize.ManagedSize.Resident;
-            if (totalResidentSize > 0)
+            if (total.Resident > 0)
             {
-                AddBasicGroupSizeUILine(TextContent.TotalResidentSizeRowLabel, totalResidentSize);
+                AddBasicGroupSizeUILine(TextContent.TotalResidentSizeRowLabel, total.Resident);
             }
 
             if (selectedUnityObject.HasNativeSide)
@@ -925,7 +1107,7 @@ namespace Unity.MemoryProfiler.Editor.UI
                 AddCallStacksInfoToUI(new SourceIndex(SourceIndex.SourceId.NativeObject, selectedUnityObject.NativeObjectIndex));
         }
 
-        void AddCallStacksInfoToUI(SourceIndex sourceIndex)
+        void AddCallStacksInfoToUI(SourceIndex sourceIndex, CallstackGroupViewState callstackViewState = null)
         {
             var rootId = sourceIndex.Id switch
             {
@@ -935,120 +1117,337 @@ namespace Unity.MemoryProfiler.Editor.UI
                 SourceIndex.SourceId.NativeRootReference => sourceIndex.Index,
                 _ => throw new NotImplementedException()
             };
-            var areaAndObjectName = m_CachedSnapshot.NativeAllocations.ProduceAllocationNameForRootReferenceId(m_CachedSnapshot, rootId, higlevelObjectNameOnlyIfAvailable: false);
-            var callstackCount = 0L;
-            var furthercallstackCount = 0L;
-            var allocationCount = 0L;
 
-            List<(string, string, string, List<KeyValuePair<int, string>>)> BuildCallStackTexts(long maxEntries, out long callstackCount, out long furthercallstackCount, out long allocationCount, bool forCopy = false)
+            CancelCallStackBuildIfRunning();
+            var generation = ++m_CallStackBuildGeneration;
+
+            // Read EditorPrefs-backed settings and any other main-thread-only values before handing off to the background task.
+            var textOptions = new CallStackTextOptions(
+                clickable: MemoryProfilerSettings.ClickableCallStacks,
+                simplify: !MemoryProfilerSettings.AddressInCallStacks,
+                isProSkin: EditorGUIUtility.isProSkin,
+                showAddresses: MemoryProfilerSettings.ShowAllocationAddressesInCallStacks);
+
+            // The lazy symbol read completion is not thread-safe, so finish it on the main thread before the worker reads it.
+            m_CachedSnapshot.NativeAllocationSites.CompleteAsyncReadOperations();
+
+            void ShowResult(List<CallStackDisplayInfo> callStackTexts, long allocationCount, DynamicReplacableElement loadingPlaceholder)
             {
-                var callStacks = new DynamicArray<CachedSnapshot.NativeAllocationSiteEntriesCache.CallStackInfo>(10, Collections.Allocator.Temp);
-                callStacks.Clear(false);
-                callstackCount = furthercallstackCount = allocationCount = 0;
-
-                var callStackTexts = new List<(string, string, string, List<KeyValuePair<int, string>>)>((int)maxEntries);
-                BuildCallStackInfo(
-                    ref callStackTexts, ref allocationCount, ref callstackCount, ref furthercallstackCount, ref callStacks,
-                    sourceIndex, areaAndObjectName, maxUniqueEntries: maxEntries,
-                    clickableCallStacks: forCopy ? false : MemoryProfilerSettings.ClickableCallStacks,
-                    simplifyCallStacks: forCopy ? false : !MemoryProfilerSettings.AddressInCallStacks);
-
-                callStacks.Dispose();
-                return callStackTexts;
-            }
-
-            var callStackTexts = BuildCallStackTexts(10, out callstackCount, out furthercallstackCount, out allocationCount);
-            if (callstackCount == 0)
-                return;
-
-            void CopyAllCallStacksToClipboard(List<(string, string, string, List<KeyValuePair<int, string>>)> callStackTexts)
-            {
-                StringBuilder stringBuilder = new StringBuilder();
-                foreach (var item in callStackTexts)
+                if (callStackTexts.Count == 0)
                 {
-                    stringBuilder.AppendFormat("{0}\n{1}{2}\n\n", item.Item1, item.Item2, item.Item3);
+                    m_UI.ClearGroup(SelectedItemDetailsPanel.GroupNameCallStacks);
+                    return;
                 }
-                EditorGUIUtility.systemCopyBuffer = stringBuilder.ToString();
+                if (callstackViewState != null)
+                {
+                    callstackViewState.Texts = callStackTexts;
+                    callstackViewState.Source = sourceIndex;
+                    UpdateCallStacksGroupInPlace(callstackViewState);
+                }
+                else
+                    PopulateCallStacksGroup(loadingPlaceholder, sourceIndex, rootId, callStackTexts, allocationCount);
             }
 
-            var copyButtonText = furthercallstackCount > 0
-                ? string.Format(TextContent.CopyFirstCallStacksButtonFormat, callstackCount)
-                : string.Format(TextContent.CopyCallStackButtonFormat, callstackCount);
-            var copyButtonTooltip = string.Format(TextContent.CopyCallStacksTooltipFormat, callstackCount);
+            if (m_CachedSnapshot.NativeAllocations.Count <= MaxAllocationCountToBuildCallStacksSynchronously)
+            {
+                (List<CallStackDisplayInfo>, long) result;
+                try
+                {
+                    result = BuildCallStackTextsBackground(sourceIndex, CancellationToken.None, textOptions);
+                }
+                catch (Exception e)
+                {
+                    UnityEngine.Debug.LogException(e);
+                    return;
+                }
+                ShowResult(result.Item1, result.Item2, null);
+                return;
+            }
 
-            m_UI.AddDynamicElement(SelectedItemDetailsPanel.GroupNameCallStacks, copyButtonText, copyButtonText, copyButtonTooltip,
-                SelectedItemDynamicElementOptions.Button, () => CopyAllCallStacksToClipboard(BuildCallStackTexts(callstackCount, out var _, out var _, out var _, forCopy: true)));
+            var cts = m_CallStackBuildCancellation = new CancellationTokenSource();
+            var token = cts.Token;
 
+            DynamicReplacableElement placeHolder = null;
+            // A toggle rebuild keeps the old content visible while the async task runs
+            var isToggleRebuild = callstackViewState != null;
+            if (!isToggleRebuild)
+            {
+                placeHolder = m_UI.AddDynamicElement(SelectedItemDetailsPanel.GroupNameCallStacks,
+                    TextContent.ProcessingCallStacksLabel, null,
+                    options: SelectedItemDynamicElementOptions.LoadingIndicator);
+            }
+
+            var mainThreadScheduler = TaskScheduler.FromCurrentSynchronizationContext();
+            var workerTask = Task.Run(() => BuildCallStackTextsBackground(sourceIndex, token, textOptions), token);
+            m_CallstackWorkerTask = workerTask;
+            workerTask.ContinueWith(task =>
+                {
+                    if (ReferenceEquals(m_CallStackBuildCancellation, cts))
+                        m_CallStackBuildCancellation = null;
+                    cts.Dispose();
+                    if (ReferenceEquals(m_CallstackWorkerTask, workerTask))
+                        m_CallstackWorkerTask = null;
+
+                    if (token.IsCancellationRequested || generation != m_CallStackBuildGeneration)
+                        return;
+
+                    if (task.IsFaulted)
+                    {
+                        UnityEngine.Debug.LogException(task.Exception.GetBaseException());
+                        if (placeHolder != null)
+                            m_UI.ReplaceDynamicElement(placeHolder, TextContent.BugRowLabel, task.Exception.ToString());
+                        return;
+                    }
+
+                    var (callStackTexts, allocationCount) = task.Result;
+                    ShowResult(callStackTexts, allocationCount, placeHolder);
+                }, CancellationToken.None, TaskContinuationOptions.None, mainThreadScheduler);
+        }
+
+        (List<CallStackDisplayInfo>, long) BuildCallStackTextsBackground(SourceIndex sourceIndex, CancellationToken token, CallStackTextOptions textOptions)
+        {
+            var callStacks = new SiteIdToCallstackIndex(k_AssumedDefaultCallstackCount, Collections.Allocator.Persistent);
+            var callstackCount = 0L;
+            var allocationCount = 0L;
+            try
+            {
+                BuildCallStackInfo(
+                    out var callStackTexts, ref allocationCount, token, ref callstackCount, ref callStacks,
+                    sourceIndex, textOptions);
+
+                if (!token.IsCancellationRequested)
+                {
+                    callStackTexts.Sort((a, b) =>
+                    {
+                        var bySize = b.TotalAccumulatedSize.CompareTo(a.TotalAccumulatedSize);
+                        return bySize != 0 ? bySize : a.SiteIndex.CompareTo(b.SiteIndex);
+                    });
+                    token.ThrowIfCancellationRequested();
+                }
+                return (callStackTexts, allocationCount);
+            }
+            finally
+            {
+                callStacks.Dispose();
+            }
+        }
+
+        void UpdateCallStacksGroupInPlace(CallstackGroupViewState viewState)
+        {
+            var contentBuilder = new StringBuilder();
+            Debug.Assert(viewState != null);
+            Debug.Assert(viewState.FoldoutElements != null);
+            Debug.Assert(viewState.Texts != null);
+            Debug.Assert(viewState.Texts.Count >= viewState.FoldoutElements.Count);
+            // There could be less callstacks in the UI than texts generated
+            var count = Math.Min(viewState.Texts.Count, viewState.FoldoutElements.Count);
+            for (int i = 0; i < count; i++)
+            {
+                var info = EnsureCallStackText(viewState.Texts, i);
+                contentBuilder.Clear();
+                info.AppendRegionAndCallstackInfo(contentBuilder);
+                var callStackIndex = i;
+                var options = CallStackFoldoutOptions(expanded: m_UI.IsSubFoldoutExpanded(viewState.FoldoutElements[i]));
+                viewState.FoldoutElements[i] = m_UI.ReplaceDynamicElement(viewState.FoldoutElements[i], info.Title, contentBuilder.ToString(), options: options,
+                    onCopy: () => CopyCallStacksToClipboard(viewState.Source, callStackIndex), copyTooltip: TextContent.CopySingleCallStackTooltip,
+                    subFoldoutSummary: info.SummaryLabelContent);
+                if (info.FileLinkHashes != null)
+                    foreach (var link in info.FileLinkHashes)
+                        m_UI.AddLinkHashToLinkText(link.Key, link.Value);
+            }
+        }
+
+        static SelectedItemDynamicElementOptions CallStackFoldoutOptions(bool expanded) =>
+            SelectedItemDynamicElementOptions.SubFoldout |
+            (expanded ? 0 : SelectedItemDynamicElementOptions.SubFoldoutCollapsed) |
+            // TextField (which enables Selectable Label) does not properly support rich text, so these options are mutually exclusive
+            (MemoryProfilerSettings.ClickableCallStacks ? SelectedItemDynamicElementOptions.EnableRichText : SelectedItemDynamicElementOptions.SelectableLabel);
+
+        internal static void AppendRegionLine(StringBuilder sb, RegionAllocationInfo r)
+        {
+            sb.AppendFormat(r.AllocationCount == 1 ? TextContent.SingleAllocationInRegionFormat : TextContent.MultipleAllocationsInRegionFormat,
+                r.RegionName, r.AllocationCount, DetailFormatter.FormatPointer(r.FirstAddress));
+            sb.Append('\n');
+            if (r.AdditionalAddresses != null)
+            {
+                foreach (var addr in r.AdditionalAddresses)
+                {
+                    sb.AppendFormat(TextContent.AdditionalAllocationAddressFormat, DetailFormatter.FormatPointer(addr));
+                    sb.Append('\n');
+                }
+            }
+        }
+
+        void PopulateCallStacksGroup(DynamicReplacableElement loadingPlaceholder, SourceIndex sourceIndex, long rootId, List<CallStackDisplayInfo> callStackTexts, long allocationCount)
+        {
+            void CopyToClipboard() => CopyCallStacksToClipboard(sourceIndex);
+            var callstackViewState = new CallstackGroupViewState
+            {
+                Source = sourceIndex,
+                FoldoutElements = new List<DynamicReplacableElement>(callStackTexts.Count),
+                Texts = callStackTexts
+            };
+
+            var allocationsRow = loadingPlaceholder != null
+                ? m_UI.ReplaceDynamicElement(loadingPlaceholder, TextContent.AllocationsCountRowLabel, allocationCount.ToString())
+                : m_UI.AddDynamicElement(SelectedItemDetailsPanel.GroupNameCallStacks, TextContent.AllocationsCountRowLabel, allocationCount.ToString());
+            var callStacksRow = m_UI.AddDynamicElement(SelectedItemDetailsPanel.GroupNameCallStacks, TextContent.CallStacksRowLabel, callStackTexts.Count.ToString());
+            (callStacksRow ?? allocationsRow)?.ReplaceableElement?.AddToClassList(SelectedItemDetailsPanel.CallStacksSummaryEndUssClass);
+
+            var callstackCountToDisplay = AddCallStacksInfoToUI(sourceIndex, callStackTexts, 0, 2, null, callstackViewState.FoldoutElements);
+            var showAllButtonAdded = false;
+            var furthercallstackCount = callStackTexts.Count - callstackCountToDisplay;
             if (furthercallstackCount > 0)
             {
-                var copyAllTooltip = string.Format(TextContent.CopyAllCallStacksTooltipFormat, callstackCount + furthercallstackCount);
-                m_UI.AddDynamicElement(SelectedItemDetailsPanel.GroupNameCallStacks, TextContent.CopyAllCallStacksButton, TextContent.CopyAllCallStacksButton, copyAllTooltip,
-                    SelectedItemDynamicElementOptions.Button, () => CopyAllCallStacksToClipboard(BuildCallStackTexts(callstackCount + furthercallstackCount, out var _, out var _, out var _, forCopy: true)));
-
-                m_UI.AddDynamicElement(SelectedItemDetailsPanel.GroupNameCallStacks, TextContent.FurtherCallStacksRowLabel, furthercallstackCount.ToString());
+                var showMoreText = string.Format(TextContent.ShowMoreCallStacksButtonFormat, callStackTexts.Count);
+                var replaceableButton = new DynamicReplacableElement(null, SelectedItemDetailsPanel.GroupNameCallStacks);
+                var createdButton = m_UI.AddDynamicElement(SelectedItemDetailsPanel.GroupNameCallStacks, showMoreText, showMoreText,
+                    options: SelectedItemDynamicElementOptions.Button, onInteraction: () =>
+                    {
+                        // Use m_Texts (field) so toggle rebuilds automatically pick up regenerated content.
+                        var nextStart = callstackViewState.FoldoutElements.Count;
+                        var remaining = callstackViewState.Texts.Count - nextStart;
+                        if (remaining > 0)
+                            AddCallStacksInfoToUI(sourceIndex, callstackViewState.Texts, nextStart, remaining, replaceableButton, callstackViewState.FoldoutElements);
+                    });
+                // The lambda above needs the button to be definitely assigned, so the element is assigned after creation.
+                // AddDynamicElement returns null for filtered groups; GroupNameCallStacks never is, so the null case is harmless.
+                replaceableButton.ReplaceableElement = createdButton?.ReplaceableElement;
+                createdButton?.ReplaceableElement?.AddToClassList(SelectedItemDetailsPanel.CallStacksActionUssClass);
+                showAllButtonAdded = true;
             }
 
-            m_UI.AddDynamicElement(SelectedItemDetailsPanel.GroupNameCallStacks, TextContent.AllocationsCountRowLabel, allocationCount.ToString());
-            m_UI.AddDynamicElement(SelectedItemDetailsPanel.GroupNameCallStacks, furthercallstackCount > 0 ? TextContent.ShownCallStacksRowLabel : TextContent.CallStacksRowLabel, callstackCount.ToString());
-
-            m_UI.AddDynamicElement(SelectedItemDetailsPanel.GroupNameCallStacks, TextContent.ClickableCallStacksToggle, TextContent.ClickableCallStacksToggle,
-                TextContent.ClickableCallStacksTooltip,
-                SelectedItemDynamicElementOptions.Toggle | (MemoryProfilerSettings.ClickableCallStacks ? SelectedItemDynamicElementOptions.ToggleOn : 0), () =>
-               {
-                   MemoryProfilerSettings.ClickableCallStacks = !MemoryProfilerSettings.ClickableCallStacks;
-                   m_UI.ClearGroup(SelectedItemDetailsPanel.GroupNameCallStacks);
-                   AddCallStacksInfoToUI(sourceIndex);
-               });
-
-            m_UI.AddDynamicElement(SelectedItemDetailsPanel.GroupNameCallStacks, TextContent.ShowAddressInCallStacksToggle, TextContent.ShowAddressInCallStacksToggle,
-                TextContent.ShowAddressInCallStacksTooltip,
-                SelectedItemDynamicElementOptions.Toggle | (MemoryProfilerSettings.AddressInCallStacks ? SelectedItemDynamicElementOptions.ToggleOn : 0), () =>
-               {
-                   MemoryProfilerSettings.AddressInCallStacks = !MemoryProfilerSettings.AddressInCallStacks;
-                   m_UI.ClearGroup(SelectedItemDetailsPanel.GroupNameCallStacks);
-                   AddCallStacksInfoToUI(sourceIndex);
-               });
+            var copyButtonText = string.Format(TextContent.CopyCallStackButtonFormat, callStackTexts.Count);
+            var copyButtonTooltip = string.Format(TextContent.CopyCallStacksTooltipFormat, callStackTexts.Count);
+            var copyButton = m_UI.AddDynamicElement(SelectedItemDetailsPanel.GroupNameCallStacks, copyButtonText, copyButtonText, copyButtonTooltip,
+                SelectedItemDynamicElementOptions.Button, CopyToClipboard);
+            copyButton?.ReplaceableElement?.AddToClassList(SelectedItemDetailsPanel.CallStacksActionUssClass);
+            if (!showAllButtonAdded)
+                copyButton?.ReplaceableElement?.AddToClassList(SelectedItemDetailsPanel.CallStacksActionAfterCallStacksUssClass);
 
             if (MemoryProfilerSettings.InternalMode && ExportUtility.LoadCallstackMappingProviderConfig != null)
-            {
                 AddCallstacksExportAndTreeViewButtons(rootId);
-            }
 
-            const bool k_UseFullDetailsPanelWidth = true;
-            foreach (var text in callStackTexts)
+            const string optionsGroup = SelectedItemDetailsPanel.GroupNameCallStackOptions;
+            m_UI.AddSubGroup(SelectedItemDetailsPanel.GroupNameCallStacks, optionsGroup, expandedByDefault: false, populateOnFirstExpand: () =>
             {
-                m_UI.AddDynamicElement(SelectedItemDetailsPanel.GroupNameCallStacks,
-                    text.Item1, k_UseFullDetailsPanelWidth ? $"{text.Item2}{text.Item3}" : text.Item2 + text.Item3, options:
-                    (k_UseFullDetailsPanelWidth ? 0 : SelectedItemDynamicElementOptions.ShowTitle) | SelectedItemDynamicElementOptions.SubFoldout |
-                    // TextField (which enables Selectable Label) does not properly support rich text, so these options are mutually exclusive
-                    (MemoryProfilerSettings.ClickableCallStacks ? SelectedItemDynamicElementOptions.EnableRichText : SelectedItemDynamicElementOptions.SelectableLabel)
-                    );
-                if (text.Item4 != null)
-                {
-                    foreach (var item in text.Item4)
+                m_UI.AddDynamicElement(optionsGroup, TextContent.ClickableCallStacksToggle, TextContent.ClickableCallStacksToggle,
+                    TextContent.ClickableCallStacksTooltip,
+                    SelectedItemDynamicElementOptions.Toggle | (MemoryProfilerSettings.ClickableCallStacks ? SelectedItemDynamicElementOptions.ToggleOn : 0), () =>
                     {
-                        m_UI.AddLinkHashToLinkText(item.Key, item.Value);
-                    }
-                }
-            }
+                        MemoryProfilerSettings.ClickableCallStacks = !MemoryProfilerSettings.ClickableCallStacks;
+                        AddCallStacksInfoToUI(sourceIndex, callstackViewState);
+                    });
 
+                m_UI.AddDynamicElement(optionsGroup, TextContent.ShowAddressInCallStacksToggle, TextContent.ShowAddressInCallStacksToggle,
+                    TextContent.ShowAddressInCallStacksTooltip,
+                    SelectedItemDynamicElementOptions.Toggle | (MemoryProfilerSettings.AddressInCallStacks ? SelectedItemDynamicElementOptions.ToggleOn : 0), () =>
+                    {
+                        MemoryProfilerSettings.AddressInCallStacks = !MemoryProfilerSettings.AddressInCallStacks;
+                        AddCallStacksInfoToUI(sourceIndex, callstackViewState);
+                    });
+
+                m_UI.AddDynamicElement(optionsGroup, TextContent.ShowAllocationAddressesInCallStacksToggle, TextContent.ShowAllocationAddressesInCallStacksToggle,
+                    TextContent.ShowAllocationAddressesInCallStacksTooltip,
+                    SelectedItemDynamicElementOptions.Toggle | (MemoryProfilerSettings.ShowAllocationAddressesInCallStacks ? SelectedItemDynamicElementOptions.ToggleOn : 0), () =>
+                    {
+                        MemoryProfilerSettings.ShowAllocationAddressesInCallStacks = !MemoryProfilerSettings.ShowAllocationAddressesInCallStacks;
+                        AddCallStacksInfoToUI(sourceIndex, callstackViewState);
+                    });
+            });
         }
 
         /// <summary>
-        /// Builds the call stack info for the given rootId and adds it to the given lists.
+        /// Builds the readable text of a call stack on first use, as that is by far the most expensive part of it
+        /// and only the call stacks that are shown or copied need it.
+        /// When <see cref="CallStackTextOptions.Clickable"/> is set this also populates <see cref="CallStackDisplayInfo.FileLinkHashes"/>,
+        /// which callers that show the text must pass to <see cref="SelectedItemDetailsPanel.AddLinkHashToLinkText"/> on the main thread.
         /// </summary>
-        /// <param name="callStackTexts"></param>
-        /// <param name="allocationCount"></param>
-        /// <param name="callstackCount"></param>
-        /// <param name="furtherCallstacks">pass -1 if you don't care to know, though then the <paramref name="allocationCount"/> might also be under reported</param>
-        /// <param name="callStacks"></param>
-        /// <param name="rootId"></param>
-        /// <param name="areaAndObjectName"></param>
-        /// <param name="startIndex"></param>
-        void BuildCallStackInfo(ref List<(string, string, string, List<KeyValuePair<int, string>>)> callStackTexts, ref long allocationCount,
-            ref long callstackCount, ref long furtherCallstacks,
-            ref DynamicArray<CachedSnapshot.NativeAllocationSiteEntriesCache.CallStackInfo> callStacks, SourceIndex sourceIndex,
-            string areaAndObjectName, long startIndex = 0, long maxUniqueEntries = 10, bool clickableCallStacks = true, bool simplifyCallStacks = true)
+        CallStackDisplayInfo EnsureCallStackText(List<CallStackDisplayInfo> callStackTexts, int index)
+        {
+            var info = callStackTexts[index];
+            info.Title ??= m_CachedSnapshot.NativeAllocationSites.GetFirstNonAllocatorFrameName(m_CachedSnapshot.NativeCallstackSymbols, info.SiteIndex)
+                ?? info.MemLabel;
+            if (info.CallStackText != null)
+            {
+                callStackTexts[index] = info;
+                return info;
+            }
+            var callstack = m_CachedSnapshot.NativeAllocationSites.GetReadableCallstack(
+                m_CachedSnapshot.NativeMemoryLabels, m_CachedSnapshot.NativeCallstackSymbols,
+                info.SiteIndex, simplifyCallStacks: info.TextOptions.Simplify, clickableCallStacks: info.TextOptions.Clickable, isProSkin: info.TextOptions.IsProSkin);
+            info.CallStackText = $"\n\n{callstack.Callstack}";
+            info.FileLinkHashes = callstack.FileLinkHashToFileName;
+            callStackTexts[index] = info;
+            return info;
+        }
+
+        void CopyCallStacksToClipboard(SourceIndex sourceIndex, int onlyCallStackIndex = -1) =>
+            EditorGUIUtility.systemCopyBuffer = BuildCallStacksCopyText(sourceIndex, onlyCallStackIndex);
+
+        internal string BuildCallStacksCopyText(SourceIndex sourceIndex, int onlyCallStackIndex = -1)
+        {
+            var (copyTexts, _) = BuildCallStackTextsBackground(sourceIndex, CancellationToken.None,
+                new CallStackTextOptions(clickable: false, simplify: false, isProSkin: EditorGUIUtility.isProSkin,
+                    showAddresses: MemoryProfilerSettings.ShowAllocationAddressesInCallStacks));
+            var sb = new StringBuilder();
+            for (int i = 0; i < copyTexts.Count; i++)
+            {
+                if (onlyCallStackIndex >= 0 && i != onlyCallStackIndex)
+                    continue;
+                var info = EnsureCallStackText(copyTexts, i);
+                // Add Markdown style headers for better readability when pasting into tools that support it
+                sb.Append("## ");
+                sb.AppendFormat(TextContent.CallStackTitleWithSummaryFormat, info.Title, info.SummaryLabelContent);
+                sb.AppendLine();
+                info.AppendRegionAndCallstackInfo(sb);
+                sb.Append("\n\n");
+            }
+            return sb.ToString();
+        }
+
+        int AddCallStacksInfoToUI(SourceIndex sourceIndex, List<CallStackDisplayInfo> callStackTexts, int firstCallstackIndexToAdd, int maxCountToAdd, DynamicReplacableElement replacementElement = null, List<DynamicReplacableElement> collectedElements = null)
+        {
+            var callstackCountToDisplay = Math.Min(callStackTexts.Count - firstCallstackIndexToAdd, maxCountToAdd);
+            var contentBuilder = new StringBuilder();
+            var insertionIndex = -1;
+            for (int i = firstCallstackIndexToAdd; i < firstCallstackIndexToAdd + callstackCountToDisplay; i++)
+            {
+                contentBuilder.Clear();
+                var info = EnsureCallStackText(callStackTexts, i);
+                var title = info.Title;
+                info.AppendRegionAndCallstackInfo(contentBuilder);
+                var content = contentBuilder.ToString();
+                var options = CallStackFoldoutOptions(expanded: false);
+                var callStackIndex = i;
+                void CopySingle() => CopyCallStacksToClipboard(sourceIndex, callStackIndex);
+                DynamicReplacableElement addedElement;
+                if (replacementElement == null || replacementElement.ReplaceableElement == null)
+                    addedElement = m_UI.AddDynamicElement(SelectedItemDetailsPanel.GroupNameCallStacks, title, content, options: options,
+                        insertionIndex: insertionIndex, onCopy: CopySingle, copyTooltip: TextContent.CopySingleCallStackTooltip,
+                        subFoldoutSummary: info.SummaryLabelContent);
+                else
+                {
+                    addedElement = m_UI.ReplaceDynamicElement(replacementElement, title, content, options: options,
+                        onCopy: CopySingle, copyTooltip: TextContent.CopySingleCallStackTooltip, subFoldoutSummary: info.SummaryLabelContent);
+                    replacementElement = null; // only replace the first time, then start adding normally
+                }
+                // Further call stacks are added right after the one that replaced the button, ahead of the actions and options
+                insertionIndex = m_UI.IndexOfDynamicElement(addedElement) + 1;
+                collectedElements?.Add(addedElement);
+                if (info.FileLinkHashes != null)
+                {
+                    foreach (var link in info.FileLinkHashes)
+                        m_UI.AddLinkHashToLinkText(link.Key, link.Value);
+                }
+            }
+            return callstackCountToDisplay;
+        }
+
+        void BuildCallStackInfo(out List<CallStackDisplayInfo> callStackTexts, ref long allocationCount,
+            CancellationToken token, ref long callstackCount,
+            ref SiteIdToCallstackIndex callStacks, SourceIndex sourceIndex,
+            CallStackTextOptions textOptions, long startIndex = 0)
         {
             var rootId = sourceIndex.Id switch
             {
@@ -1061,90 +1460,95 @@ namespace Unity.MemoryProfiler.Editor.UI
 
             if (sourceIndex.Id == SourceIndex.SourceId.NativeAllocation)
             {
-                BuildCallStackInfo(ref callStackTexts, ref allocationCount, ref callstackCount, ref furtherCallstacks,
-                    ref callStacks, sourceIndex.Index, areaAndObjectName,
-                    maxUniqueEntries, clickableCallStacks, simplifyCallStacks);
+                callStackTexts = new List<CallStackDisplayInfo>(1);
+                BuildCallStackInfo(ref callStackTexts, ref allocationCount, ref callstackCount,
+                    ref callStacks, sourceIndex.Index, textOptions);
                 return;
             }
 
+            callStackTexts = new List<CallStackDisplayInfo>(k_AssumedDefaultCallstackCount);
             for (long i = startIndex; i < m_CachedSnapshot.NativeAllocations.RootReferenceId.Count; i++)
             {
+                // don't throw so the calling method can still clean up native collections, but stop processing to avoid doing unnecessary work.
+                if (token.IsCancellationRequested)
+                    return;
                 if (m_CachedSnapshot.NativeAllocations.RootReferenceId[i] == rootId)
-                {
-                    var continueBuilding = BuildCallStackInfo(ref callStackTexts, ref allocationCount, ref callstackCount, ref furtherCallstacks,
-                        ref callStacks, i, areaAndObjectName,
-                        maxUniqueEntries, clickableCallStacks, simplifyCallStacks);
-                    if (!continueBuilding)
-                        break;
-                }
+                    BuildCallStackInfo(ref callStackTexts, ref allocationCount, ref callstackCount,
+                        ref callStacks, i, textOptions);
             }
         }
 
-        /// <summary>
-        /// Builds the call stack info for the given rootId and adds it to the given lists.
-        /// </summary>
-        /// <param name="callStackTexts"></param>
-        /// <param name="allocationCount"></param>
-        /// <param name="callstackCount"></param>
-        /// <param name="furtherCallstacks">pass -1 if you don't care to know, though then the <paramref name="allocationCount"/> might also be under reported</param>
-        /// <param name="callStacks"></param>
-        /// <param name="rootId"></param>
-        /// <param name="areaAndObjectName"></param>
-        /// <param name="startIndex"></param>
-        /// <returns> Returns false if <paramref name="maxUniqueEntries"/> has been reached and further allocations should not be examined
-        /// (e.g. for gathering the <paramref name="furtherCallstacks"/> count) at this time. </returns>
-        bool BuildCallStackInfo(ref List<(string, string, string, List<KeyValuePair<int, string>>)> callStackTexts, ref long allocationCount,
-            ref long callstackCount, ref long furtherCallstacks,
-            ref DynamicArray<CachedSnapshot.NativeAllocationSiteEntriesCache.CallStackInfo> callStacks, long nativeAllocationIndex,
-            string areaAndObjectName, long maxUniqueEntries = 10, bool clickableCallStacks = true, bool simplifyCallStacks = true)
+        static RegionAllocationInfo CreateRegionInfo(string regionName, ulong address, ulong size, bool showAddresses) => new RegionAllocationInfo
         {
+            RegionName = regionName,
+            FirstAddress = address,
+            AccumulatedSize = size,
+            AllocationCount = 1,
+            AdditionalAddresses = showAddresses ? new List<ulong>() : null,
+        };
+
+        internal static void AccumulateAllocation(ref CallStackDisplayInfo info, int regionIndex, string regionName, ulong address, ulong size, bool showAddresses)
+        {
+            info.TotalAllocationCount++;
+            info.TotalAccumulatedSize += size;
+            if (info.RegionAllocations.TryGetValue(regionIndex, out var regionInfo))
+            {
+                regionInfo.AllocationCount++;
+                regionInfo.AccumulatedSize += size;
+                regionInfo.AdditionalAddresses?.Add(address);
+            }
+            else
+                info.RegionAllocations[regionIndex] = CreateRegionInfo(regionName, address, size, showAddresses);
+        }
+
+        /// <summary>
+        /// Processes a single native allocation and either merges it into an existing
+        /// <see cref="CallStackDisplayInfo"/> entry (same allocation site) or creates a new one.
+        /// The readable call stack text itself is built lazily by <see cref="EnsureCallStackText"/> using <paramref name="textOptions"/>.
+        /// </summary>
+        /// <param name="textOptions">Read <see cref="EditorGUIUtility.isProSkin"/> and the settings on the main thread before starting any background processing.</param>
+        void BuildCallStackInfo(ref List<CallStackDisplayInfo> callStackTexts, ref long allocationCount,
+            ref long callstackCount,
+            ref SiteIdToCallstackIndex callStacks, long nativeAllocationIndex,
+            CallStackTextOptions textOptions)
+        {
+            var showAddresses = textOptions.ShowAddresses;
             ++allocationCount;
             var siteId = m_CachedSnapshot.NativeAllocations.AllocationSiteId[nativeAllocationIndex];
             if (siteId == CachedSnapshot.NativeAllocationSiteEntriesCache.SiteIdNullPointer)
-                return true;
-            var callstackInfo = m_CachedSnapshot.NativeAllocationSites.GetCallStackInfo(siteId);
-            if (!callstackInfo.Valid)
-                return true;
+                return;
             var address = m_CachedSnapshot.NativeAllocations.Address[nativeAllocationIndex];
-            var regionIndex = m_CachedSnapshot.NativeAllocations.MemoryRegionIndex[nativeAllocationIndex];
-            var region = m_CachedSnapshot.NativeMemoryRegions.MemoryRegionName[regionIndex];
-            var isNew = true;
-            for (long j = 0; j < callStacks.Count; j++)
-            {
-                if (callStacks[j].Equals(callstackInfo))
-                {
-                    var texts = callStackTexts[(int)j];
-                    texts.Item2 += $"\nAnd Allocation {DetailFormatter.FormatPointer(address)} made in {region} : {areaAndObjectName}";
-                    callStackTexts[(int)j] = texts;
-                    isNew = false;
-                    break;
-                }
-            }
-            if (!isNew)
-                return true;
+            var size = m_CachedSnapshot.NativeAllocations.Size[nativeAllocationIndex];
+            var regionIndex = (int)m_CachedSnapshot.NativeAllocations.MemoryRegionIndex[nativeAllocationIndex];
 
-            if (callStackTexts.Count >= maxUniqueEntries)
+            if (callStacks.TryGetValue(siteId, out var indexInCallstackTexts))
             {
-                if (furtherCallstacks == -1)
-                {
-                    --allocationCount;
-                    return false;
-                }
-                ++furtherCallstacks;
-                return true;
+                var info = callStackTexts[(int)indexInCallstackTexts];
+                AccumulateAllocation(ref info, regionIndex, m_CachedSnapshot.NativeMemoryRegions.MemoryRegionName[regionIndex], address, size, showAddresses);
+                callStackTexts[(int)indexInCallstackTexts] = info;
+                return;
             }
-            var callstack = m_CachedSnapshot.NativeAllocationSites.GetReadableCallstack(
-                m_CachedSnapshot.NativeMemoryLabels, m_CachedSnapshot.NativeCallstackSymbols,
-                callstackInfo.Index, simplifyCallStacks: simplifyCallStacks, clickableCallStacks: clickableCallStacks);
-            if (!string.IsNullOrEmpty(callstack.Callstack))
+
+            var callstackInfo = m_CachedSnapshot.NativeAllocationSites.GetCallStackInfo(siteId);
+            if (!callstackInfo.Valid || callstackInfo.CallstackSymbols.Count == 0)
+                return;
+
+            var regionAllocations = new Dictionary<int, RegionAllocationInfo>
             {
-                callStackTexts.Add((
-                    $"Call Stack {++callstackCount}",
-                    $"Allocation {DetailFormatter.FormatPointer(address)} made with label {callstack.MemLabel} in {region} : {areaAndObjectName}",
-                    $"\n\n{callstack.Callstack}",
-                    callstack.FileLinkHashToFileName));
-            }
-            return true;
+                [regionIndex] = CreateRegionInfo(m_CachedSnapshot.NativeMemoryRegions.MemoryRegionName[regionIndex], address, size, showAddresses)
+            };
+            ++callstackCount;
+            callStacks.Add(siteId, callStackTexts.Count);
+            callStackTexts.Add(new CallStackDisplayInfo
+            {
+                MemLabel = CachedSnapshot.NativeAllocationSiteEntriesCache.GetMemLabelName(m_CachedSnapshot.NativeMemoryLabels, callstackInfo.MemoryLabelIndex),
+                TotalAccumulatedSize = size,
+                TotalAllocationCount = 1,
+                FirstRegionIndex = regionIndex,
+                SiteIndex = callstackInfo.Index,
+                TextOptions = textOptions,
+                RegionAllocations = regionAllocations,
+            });
         }
 
 
@@ -1405,6 +1809,23 @@ namespace Unity.MemoryProfiler.Editor.UI
 
             m_UI.AddDynamicElement(SelectedItemDetailsPanel.GroupNameBasic, k_StatusLabelText, statusSummary, hint);
             m_UI.AddDynamicElement(SelectedItemDetailsPanel.GroupNameHelp, k_HintLabelText, hint, options: SelectedItemDynamicElementOptions.PlaceFirstInGroup | SelectedItemDynamicElementOptions.SelectableLabel);
+        }
+
+        void CancelCallStackBuildIfRunning()
+        {
+            if (m_CallStackBuildCancellation != null && !m_CallStackBuildCancellation.IsCancellationRequested)
+            {
+                m_CallStackBuildCancellation.Cancel();
+                m_CallStackBuildCancellation.Dispose();
+                m_CallStackBuildCancellation = null;
+                AsyncTaskHelper.DisposeTaskAsync(m_CallstackWorkerTask).Wait();
+                m_CallstackWorkerTask = null;
+            }
+        }
+
+        public void Dispose()
+        {
+            CancelCallStackBuildIfRunning();
         }
 
         /***

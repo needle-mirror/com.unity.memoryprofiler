@@ -296,10 +296,10 @@ namespace Unity.MemoryProfiler.Editor
                 // Start the class entry
                 WriteLineWithDepth('{');
                 var unterminatedLine = false;
-                if (data.data.CallstackEntry != null)
+                if (data.data.CallstackBuilder != null)
                 {
                     // make sure there are no line breaks in the entry
-                    var callstack = data.data.CallstackEntry;
+                    var callstack = data.data.CallstackBuilder;
                     callstack = callstack.Replace("\n", "");
                     callstack = callstack.Replace("\r", "");
                     WriteWithDepth($"\"Callstack\": \"{callstack}\"", 1);

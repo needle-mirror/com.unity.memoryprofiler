@@ -13,7 +13,7 @@ namespace Unity.MemoryProfiler.Editor
     {
         // This marker is used in performance tests. Adjust the Performance tests if you change the marker or its usage.
         public const string ProduceNativeObjectIdMarkerName = "NativeObjectTools.ProduceNativeObjectId";
-        static ProfilerMarker s_ProduceNativeObjectId = new ProfilerMarker(ProduceNativeObjectIdMarkerName);
+        static readonly ProfilerMarker s_ProduceNativeObjectId = new ProfilerMarker(ProduceNativeObjectIdMarkerName);
 
         const string k_NativeObjectIdFormatString = "ID: {0}";
         const string k_NativeObjectAndIdFormatString = k_NativeObjectIdFormatString + " - \"{1}\"";

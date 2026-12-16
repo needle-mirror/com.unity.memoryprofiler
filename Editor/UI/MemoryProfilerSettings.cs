@@ -22,6 +22,7 @@ namespace Unity.MemoryProfiler.Editor
         // Opt-out Dialog keys:
         public const string HeapWarningWindowOptOutKey = "Unity.MemoryProfiler.HeapWarningPopup";
         public const string PingSelectFilterRelaxationOptOutKey = "Unity.MemoryProfiler.PingSelectFilterRelaxationPopup";
+        public const string CaptureEditorAfterTargetResetOptOutKey = "Unity.MemoryProfiler.CaptureEditorAfterTargetResetPopup";
 
         const string k_LastImportPathPrefKey = "Unity.MemoryProfiler.Editor.MemoryProfilerLastImportPath";
         const string k_SnapshotPathEditorPerf = "Unity.MemoryProfiler.Editor.MemorySnapshotStoragePath";
@@ -30,6 +31,7 @@ namespace Unity.MemoryProfiler.Editor
         const string k_TruncateTypes = "Unity.MemoryProfiler.Editor.MemoryProfilerTruncateTypes";
         const string k_ClickableCallStacks = "Unity.MemoryProfiler.Editor.MemoryProfilerClickableCallStacks";
         const string k_AddressInCallStacks = "Unity.MemoryProfiler.Editor.MemoryProfilerAddressInCallStacks";
+        const string k_ShowAllocationAddressesInCallStacks = "Unity.MemoryProfiler.Editor.MemoryProfilerShowAllocationAddressesInCallStacks";
         const string k_DefaultCopyOptionKey = "Unity.MemoryProfiler.Editor.DefaultCopySelectedItemTitleOption";
         const string k_ShowReservedMemoryBreakdown = "Unity.MemoryProfiler.Editor.ShowReservedMemoryBreakdown";
         const string k_ShowMemoryMapView = "Unity.MemoryProfiler.Editor.ShowMemoryMapView";
@@ -236,6 +238,18 @@ namespace Unity.MemoryProfiler.Editor
             }
         }
 
+        public static bool ShowAllocationAddressesInCallStacks
+        {
+            get
+            {
+                return EditorPrefs.GetBool(k_ShowAllocationAddressesInCallStacks, false);
+            }
+            set
+            {
+                EditorPrefs.SetBool(k_ShowAllocationAddressesInCallStacks, value);
+            }
+        }
+
         public static SelectedItemDetailsPanel.CopyDetailsOption DefaultCopyDetailsOption
         {
             get
@@ -417,11 +431,13 @@ namespace Unity.MemoryProfiler.Editor
         public static void ResetAllOptOutModalDialogSettings()
         {
             EditorUtilityCompatibilityHelper.SetDialogOptOutDecision(EditorUtilityCompatibilityHelper.DialogOptOutDecisionType.ForThisMachine, HeapWarningWindowOptOutKey, false);
+            EditorUtilityCompatibilityHelper.SetDialogOptOutDecision(EditorUtilityCompatibilityHelper.DialogOptOutDecisionType.ForThisSession, CaptureEditorAfterTargetResetOptOutKey, false);
         }
 
         public static void OptOutOfAllModalDialogs()
         {
             EditorUtilityCompatibilityHelper.SetDialogOptOutDecision(EditorUtilityCompatibilityHelper.DialogOptOutDecisionType.ForThisMachine, HeapWarningWindowOptOutKey, true);
+            EditorUtilityCompatibilityHelper.SetDialogOptOutDecision(EditorUtilityCompatibilityHelper.DialogOptOutDecisionType.ForThisSession, CaptureEditorAfterTargetResetOptOutKey, true);
         }
 
         public static void ToggleTruncateTypes()

@@ -78,7 +78,7 @@ namespace Unity.MemoryProfiler.Editor.Containers
             VFXManager,
         }
 
-        static Dictionary<string, AvailableMetaDataTypes> s_TypeNameToEnum = new()
+        static readonly Dictionary<string, AvailableMetaDataTypes> s_TypeNameToEnum = new()
         {
             { "AudioClip", AvailableMetaDataTypes.AudioClip },
             { "Mesh", AvailableMetaDataTypes.Mesh },

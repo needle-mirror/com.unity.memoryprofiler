@@ -96,12 +96,12 @@ namespace Unity.MemoryProfiler.Editor.UI
             var filterArgs = args;
             var data = snapshot.EntriesMemoryMap.Data;
             var output = new List<TreeViewItemData<MemoryMapBreakdownModel.ItemData>>();
+            var hasSystemRegions = snapshot.HasSystemMemoryRegionsInfo;
 
             snapshot.EntriesMemoryMap.ForEachChild(parentIndex, (index, address, size, source) =>
             {
                 filterArgs.CancellationToken.ThrowIfCancellationRequested();
                 var item = data[index];
-                var name = snapshot.EntriesMemoryMap.GetName(index);
 
                 // Track current/parent system region for resident memory calculations
                 var systemRegion = currentSystemRegion;
@@ -113,11 +113,23 @@ namespace Unity.MemoryProfiler.Editor.UI
                 // children with the same index as its parent
                 var parentHeadReserved = parentIndex == index;
 
+                var countedSize = size;
+                var excludedSize = 0UL;
+                if (hasSystemRegions && !systemRegion.HasValue)
+                {
+                    countedSize = parentHeadReserved
+                        ? (CachedSnapshot.EntriesMemoryMapCache.IsCountedOutsideSystemRegions(item.Source.Id) ? size : 0)
+                        : snapshot.EntriesMemoryMap.GetCountedSizeOutsideSystemRegions(index);
+                    excludedSize = size - countedSize;
+                }
+
+                var name = snapshot.EntriesMemoryMap.GetName(index);
+
                 // Get type early for filtering
                 var itemType = GetDataSourceTypeName(snapshot, index, parentHeadReserved);
 
-                // Get address string for filtering
-                var addressString = $"{item.Address:X16}";
+                // Get address string for filtering, including 0x prefix, with and without leading zeros
+                var addressString = $"0x{item.Address:X16} 0x{item.Address:X}";
 
                 // Use scoped filtering for proper hierarchical search support
                 // Search across Name, Address, and Type columns
@@ -151,10 +163,11 @@ namespace Unity.MemoryProfiler.Editor.UI
                     var treeNode = new MemoryMapBreakdownModel.ItemData(
                         name,
                         item.Address,
-                        new MemorySize(size, residentSize),
+                        new MemorySize(countedSize, residentSize),
                         itemType,
                         item.Source,
-                        GetContentKinds(OwnContentKinds(snapshot, item.Source), children));
+                        GetContentKinds(OwnContentKinds(snapshot, item.Source), children),
+                        excludedSize);
                     output.Add(new TreeViewItemData<MemoryMapBreakdownModel.ItemData>(m_ItemId++, treeNode, children));
                 }
             });

@@ -22,21 +22,3 @@
     display: none;
 }
 
-/* Unity Objects specific: Toolbar styles */
-#unity-objects-table-view__toolbar
-{
-    border-top-width: 1px;
-    height: 32px;
-    padding-right: 12px;
-    overflow: hidden;
-}
-
-#unity-objects-table-view__toolbar Toggle
-{
-    padding-left: 12px;
-}
-
-#unity-objects-table-view__toolbar Toggle .unity-toggle__text
-{
-    padding-left: 4px;
-}

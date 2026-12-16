@@ -116,6 +116,8 @@ namespace Unity.MemoryProfiler.Editor.UI
                 m_PathsToRootDetailView = null;
                 m_SelectedObjectDetailsPanel?.Dispose();
                 m_SelectedObjectDetailsPanel = null;
+                m_SelectedObjectDetailsBuilder?.Dispose();
+                m_SelectedObjectDetailsBuilder = null;
                 m_ReferenceSelection?.Dispose();
                 m_ReferenceSelection = null;
             }
@@ -218,6 +220,7 @@ namespace Unity.MemoryProfiler.Editor.UI
             //// Selection and selection view
             m_SelectedObjectDetailsPanel?.Dispose();
             m_SelectedObjectDetailsPanel = new SelectedItemDetailsPanel(m_Snapshot, m_SelectedItemDetails);
+            m_SelectedObjectDetailsBuilder?.Dispose();
             m_SelectedObjectDetailsBuilder = new SelectedItemDetailsForTypesAndObjects(m_Snapshot, m_SelectedObjectDetailsPanel);
             SetSelectedObjectToRoot();
 

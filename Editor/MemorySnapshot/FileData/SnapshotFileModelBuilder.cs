@@ -21,7 +21,16 @@ namespace Unity.MemoryProfiler.Editor
         {
             using var reader = new FileReader();
 
-            ReadError error = reader.Open(m_FileName);
+            ReadError error;
+            try
+            {
+                error = reader.Open(m_FileName);
+            }
+            catch (FileNotFoundException)
+            {
+                // The file can be deleted between being listed and being opened.
+                return null;
+            }
             if (error != ReadError.Success)
                 return null;
 
@@ -56,7 +65,7 @@ namespace Unity.MemoryProfiler.Editor
             var scriptingBackendName = snapshotMetadata.TargetInfo.HasValue ? snapshotMetadata.TargetInfo.Value.ScriptingBackend.ToString() : "Unknown";
 
             // Fix up the name of Mono to be nicer than Mono2x
-            if (snapshotMetadata.TargetInfo.HasValue && snapshotMetadata.TargetInfo.Value.ScriptingBackend == UnityEditor.ScriptingImplementation.Mono2x)
+            if (snapshotMetadata.TargetInfo.HasValue && snapshotMetadata.TargetInfo.Value.ScriptingBackend == PlatformsHelper.ScriptingImplementationMono)
                 scriptingBackendName = "Mono";
 
             return new SnapshotFileModel(

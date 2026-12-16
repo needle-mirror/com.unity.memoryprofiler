@@ -18,6 +18,8 @@ namespace Unity.MemoryProfiler.Editor
         public const RuntimePlatform EmbeddedLinuxX64 = (RuntimePlatform)41 /*RuntimePlatform.EmbeddedLinuxX64*/;
         public const RuntimePlatform UnknownPlatform = (RuntimePlatform)~0;
 
+        public const ScriptingImplementation ScriptingImplementationMono = (ScriptingImplementation) 0/*ScriptingImplementation.Mono2x*/;
+
         static readonly RuntimePlatform[] k_PlatformsHideResidentMemory =
             new RuntimePlatform[] { RuntimePlatform.PS4, RuntimePlatform.PS5, RuntimePlatform.Switch,
 #if S2AVAILABLE

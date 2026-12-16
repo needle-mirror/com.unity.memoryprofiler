@@ -37,7 +37,7 @@ namespace Unity.MemoryProfiler.MemoryProfilerModule.Editor
         public bool Normalized = false;
 
 #if LIFECYCLE_APIS_AVAILABLE
-        [OnCodeLoaded]
+        [OnCodeInitializing]
 #else
         [InitializeOnLoadMethod]
 #endif
@@ -54,7 +54,7 @@ namespace Unity.MemoryProfiler.MemoryProfilerModule.Editor
         }
 
 #if LIFECYCLE_APIS_AVAILABLE
-        [OnCodeUnloading]
+        [OnCodeDeinitializing]
 #endif
         static void UnloadOverride()
         {

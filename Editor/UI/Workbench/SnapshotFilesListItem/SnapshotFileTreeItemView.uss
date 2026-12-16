@@ -73,10 +73,15 @@
 {
     flex: 1;
     visibility: hidden;
-    max-height: 15px;
     margin-right: 50px;
     overflow: hidden;
     display: none;
+}
+
+#memory-profile-snapshotfile__meta-data__name,
+#memory-profile-snapshotfile__meta-data__rename
+{
+    height: 15px;
 }
 
 #memory-profile-snapshotfile__meta-data__nodata
@@ -157,6 +162,8 @@
     border-right-width: 2px;
     border-bottom-width: 2px;
     border-color: rgb(75, 135, 164);
+    padding-top: 2px;
+    padding-bottom: 2px;
 }
 
 .memory-profile-snapshotfile__state__base

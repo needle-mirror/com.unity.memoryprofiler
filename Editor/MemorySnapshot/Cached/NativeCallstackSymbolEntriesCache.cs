@@ -41,6 +41,32 @@ namespace Unity.MemoryProfiler.Editor
                 }
             }
 
+            const string k_UnresolvedFrameNameMacOS = "???";
+
+            /// <summary>
+            /// True for a frame that the backtrace could not symbolicate. On macOS, these are formatted as " #0 ???\n",
+            /// or without any name (" #0 \n") for frames such as the ones of managed code.
+            /// </summary>
+            public static bool IsUnresolvedFrame(ReadOnlySpan<char> readableStackTrace)
+            {
+                var frame = readableStackTrace.Trim();
+                if (frame.Length == 0)
+                    return false;
+                if (frame[0] != '#')
+                {
+                    var moduleStart = frame.IndexOf('(');
+                    return moduleStart > 0 && moduleStart + 1 < frame.Length && frame[moduleStart + 1] == '(';
+                }
+                var nameStart = frame.IndexOf(' ');
+                if (nameStart < 0)
+                    return true;
+                var name = frame.Slice(nameStart + 1).Trim();
+                return name.IsEmpty || name.SequenceEqual(k_UnresolvedFrameNameMacOS.AsSpan());
+            }
+
+            public bool IsUnresolvedSymbol(ulong symbol)
+                => !SymbolToIndex.TryGetValue(symbol, out var symbolIdx) || IsUnresolvedFrame(ReadableStackTrace[symbolIdx]);
+
             public void Dispose()
             {
                 Count = 0;

@@ -103,15 +103,26 @@ namespace Unity.MemoryProfiler.Editor
         const string k_CallstackNull = "null";
 
         [Serializable]
-        public struct SymbolTreeViewItemData
+        public struct SymbolTreeViewItemData : ISerializationCallbackReceiver
         {
-            public StringBuilder CallstackEntry;
+            [NonSerialized]
+            public StringBuilder CallstackBuilder;
+            /// <summary>
+            /// Going against naming convention rules here to keep auxiliary tools working that expect the public StringBuilder field
+            /// (no longer serializable on 7.0) to serialze this text.
+            /// </summary>
+            [SerializeField]
+            string CallstackEntry;
             public string MemLabel;
             public SourceIndex ItemIndex;
             public ulong Size;
             public int AreaId;
             public string AreaName;
             public bool ExplicitlyMapped;
+
+            public void OnBeforeSerialize() => CallstackEntry = CallstackBuilder?.ToString();
+
+            public void OnAfterDeserialize() => CallstackBuilder = CallstackEntry != null ? new StringBuilder(CallstackEntry) : null;
         }
 
         MultiColumnTreeView m_TreeView;
@@ -264,7 +275,7 @@ namespace Unity.MemoryProfiler.Editor
             var sign = (sortDirection == SortDirection.Descending ? -1 : 1);
             return columnId switch
             {
-                ColumnId.CallStack => (SymbolTreeViewItemData a, SymbolTreeViewItemData b) => string.CompareOrdinal(a.CallstackEntry.ToString(), b.CallstackEntry.ToString()) * sign,
+                ColumnId.CallStack => (SymbolTreeViewItemData a, SymbolTreeViewItemData b) => string.CompareOrdinal(a.CallstackBuilder.ToString(), b.CallstackBuilder.ToString()) * sign,
                 ColumnId.ItemIndex => (SymbolTreeViewItemData a, SymbolTreeViewItemData b) => ((IComparable<SourceIndex>)a.ItemIndex).CompareTo(b.ItemIndex) * sign,
                 ColumnId.AddressOrField => (SymbolTreeViewItemData a, SymbolTreeViewItemData b) => ProduceAddressOrFieldName(a.ItemIndex, snapshot).CompareTo(ProduceAddressOrFieldName(b.ItemIndex, snapshot)) * sign,
                 ColumnId.Size => (SymbolTreeViewItemData a, SymbolTreeViewItemData b) => a.Size.CompareTo(b.Size) * sign,
@@ -330,7 +341,7 @@ namespace Unity.MemoryProfiler.Editor
             {
                 var itemData = m_TreeView.GetItemDataForIndex<CallstacksTreeWindow.SymbolTreeViewItemData>(rowIndex);
 
-                var displayText = itemData.CallstackEntry?.ToString() ?? k_CallstackNull;
+                var displayText = itemData.CallstackBuilder?.ToString() ?? k_CallstackNull;
                 if (string.IsNullOrEmpty(displayText))
                     displayText = k_NoName;
                 ((Label)element).text = displayText;
@@ -401,7 +412,7 @@ namespace Unity.MemoryProfiler.Editor
 
                 var dropdown = ((DropdownField)element);
 
-                var callstackText = itemData.CallstackEntry?.ToString() ?? k_CallstackNull;
+                var callstackText = itemData.CallstackBuilder?.ToString() ?? k_CallstackNull;
 
                 if (callstackText == "Root" || callstackText == itemData.AreaName)
                 {
@@ -466,7 +477,7 @@ namespace Unity.MemoryProfiler.Editor
 
             var itemData = m_TreeView.GetItemDataForIndex<CallstacksTreeWindow.SymbolTreeViewItemData>(rowIndex);
 
-            if (m_MappingInfo?.UpdateMapping(itemData.CallstackEntry?.ToString(), itemData.MemLabel, areaId) ?? true)
+            if (m_MappingInfo?.UpdateMapping(itemData.CallstackBuilder?.ToString(), itemData.MemLabel, areaId) ?? true)
             {
                 var updatedModel = ModifiableTreeViewItemData<CallstacksTreeWindow.SymbolTreeViewItemData>.RebuildModifiableTree(m_Model);
                 var id = m_TreeView.GetIdForIndex(rowIndex);
@@ -595,7 +606,7 @@ namespace Unity.MemoryProfiler.Editor
                             ParkBranchForLaterAndRetrievePreviouslyParkedBranch(ref currentBranch, accumulatedBranches, item.ParentSymbolsChain, item.Symbol);
                         }
                         // when mergeSingleEntryBranches is true, avoid tree steps with 1 child only and merge them instead
-                        var mergeWithPreviousLevel = mergeSingleEntryBranches && (currentBranch.CurrentLevel.Count == 1 && currentBranch.CurrentLevel[0].data.CallstackEntry != null);
+                        var mergeWithPreviousLevel = mergeSingleEntryBranches && (currentBranch.CurrentLevel.Count == 1 && currentBranch.CurrentLevel[0].data.CallstackBuilder != null);
 
                         if (callstackMapping != null)
                         {
@@ -609,7 +620,7 @@ namespace Unity.MemoryProfiler.Editor
                         var finalizedTreeViewItem = new TreeViewItemData<SymbolTreeViewItemData>(HashCode.Combine(item.ItemIndex, item.Symbol, item.ParentSymbolsChain), new SymbolTreeViewItemData
                         {
                             Size = currentBranch.CurrentBranchSize,
-                            CallstackEntry = mergeWithPreviousLevel ? new StringBuilder(item.Callstack.ToString() + currentBranch.CurrentLevel[0].data.CallstackEntry) : item.Callstack,
+                            CallstackBuilder = mergeWithPreviousLevel ? new StringBuilder(item.Callstack.ToString() + currentBranch.CurrentLevel[0].data.CallstackBuilder) : item.Callstack,
                             AreaId = areaId,
                             AreaName = areaName,
                             MemLabel = item.MemLabel,
@@ -643,7 +654,7 @@ namespace Unity.MemoryProfiler.Editor
                         {
                             ItemIndex = item.ItemIndex,
                             Size = size,
-                            CallstackEntry = item.Callstack,
+                            CallstackBuilder = item.Callstack,
                             AreaId = areaId,
                             AreaName = areaName,
                             MemLabel = item.MemLabel,
@@ -674,11 +685,11 @@ namespace Unity.MemoryProfiler.Editor
             //var invalidSourceIndex = default(SourceIndex);
             //foreach (var item in accumulatedBranches.Values)
             //{
-            //    var mergeWithPreviousLevel = mergeSingleEntryBranches && (item.CurrentLevel.Count == 1 && item.CurrentLevel[0].data.CallstackEntry != null);
+            //    var mergeWithPreviousLevel = mergeSingleEntryBranches && (item.CurrentLevel.Count == 1 && item.CurrentLevel[0].data.CallstackBuilder != null);
             //    var finalizedTreeViewItem = new TreeViewItemData<SymbolItemData>(HashCode.Combine(invalidSourceIndex, item.CurrentSymbol, item.CurrentSymbolChain), new SymbolItemData
             //    {
             //        Size = item.CurrentBranchSize,
-            //        CallstackEntry = new StringBuilder(mergeWithPreviousLevel ? item.CurrentLevel[0].data.CallstackEntry.ToString() : $"Symbol: {item.CurrentSymbol.ToString()} Depth: {item.CurrentSymbolChain.Depth} Parent: {(item.CurrentSymbolChain.Depth > 0 ? item.CurrentSymbolChain[item.CurrentSymbolChain.Depth-1].ToString() : "")}"),
+            //        CallstackBuilder = new StringBuilder(mergeWithPreviousLevel ? item.CurrentLevel[0].data.CallstackBuilder.ToString() : $"Symbol: {item.CurrentSymbol.ToString()} Depth: {item.CurrentSymbolChain.Depth} Parent: {(item.CurrentSymbolChain.Depth > 0 ? item.CurrentSymbolChain[item.CurrentSymbolChain.Depth-1].ToString() : "")}"),
             //    }, mergeWithPreviousLevel ? item.CurrentLevel[0].children as List<TreeViewItemData<SymbolItemData>> : item.CurrentLevel);
 
             //    currentBranch.CurrentLevel.Add(finalizedTreeViewItem);
@@ -687,7 +698,7 @@ namespace Unity.MemoryProfiler.Editor
                 currentBranch.CurrentLevel.Sort(sortComparison);
 
             return new TreeViewItemData<SymbolTreeViewItemData>(k_RootIndex,
-                new SymbolTreeViewItemData { Size = currentBranch.CurrentBranchSize, CallstackEntry = new StringBuilder("Root"), ItemIndex = default },
+                new SymbolTreeViewItemData { Size = currentBranch.CurrentBranchSize, CallstackBuilder = new StringBuilder("Root"), ItemIndex = default },
                 children: currentBranch.CurrentLevel);
         }
 
@@ -715,18 +726,18 @@ namespace Unity.MemoryProfiler.Editor
 
             var currentId = model.id - 1;
             var allAreasRoot = new ModifiableTreeViewItemData<SymbolTreeViewItemData>(id: k_RootIndex,
-                data: new SymbolTreeViewItemData { Size = model.data.Size, CallstackEntry = new StringBuilder("AllAreasRoot") }, parent: null);
+                data: new SymbolTreeViewItemData { Size = model.data.Size, CallstackBuilder = new StringBuilder("AllAreasRoot") }, parent: null);
             allAreasRoot.Children = new List<ModifiableTreeViewItemData<SymbolTreeViewItemData>>(mappedAreaCount);
             var unknownAreaIndex = mappedAreaCount - 1;
             for (int i = 0; i < unknownAreaIndex; i++)
             {
                 var areaName = mappedAreas[i];
                 allAreasRoot.Children.Add(new ModifiableTreeViewItemData<SymbolTreeViewItemData>(id: currentId--,
-                    data: new SymbolTreeViewItemData() { AreaId = i, AreaName = areaName, CallstackEntry = new StringBuilder(areaName) },
+                    data: new SymbolTreeViewItemData() { AreaId = i, AreaName = areaName, CallstackBuilder = new StringBuilder(areaName) },
                     parent: allAreasRoot));
             }
             allAreasRoot.Children.Add(new ModifiableTreeViewItemData<SymbolTreeViewItemData>(id: currentId--,
-                data: new SymbolTreeViewItemData() { AreaId = ExportUtility.InvalidMappedAreaId, AreaName = "Unknown Area", CallstackEntry = new StringBuilder("Unknown Area") },
+                data: new SymbolTreeViewItemData() { AreaId = ExportUtility.InvalidMappedAreaId, AreaName = "Unknown Area", CallstackBuilder = new StringBuilder("Unknown Area") },
                 parent: allAreasRoot));
             allAreasRoot.Children[unknownAreaIndex].Children = new List<ModifiableTreeViewItemData<SymbolTreeViewItemData>> { ModifiableTreeViewItemData<SymbolTreeViewItemData>.RebuildModifiableTree(model) };
             var unknownAreaRoot = allAreasRoot.Children[unknownAreaIndex].Children[0];

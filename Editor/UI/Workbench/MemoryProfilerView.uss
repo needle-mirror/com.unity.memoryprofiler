@@ -111,6 +111,15 @@ Image.square-button-icon
     background-image: resource('d__Menu.png');
 }
 
+.memory-profiler__light .icon-button__copy-icon
+{
+    background-image: url("../Icons/CopyIcon.png");
+}
+.memory-profiler__dark .icon-button__copy-icon
+{
+    background-image: url("../Icons/d_CopyIcon.png");
+}
+
 .memory-profiler__light .icon-button__help-icon
 {
     background-image: resource('_Help.png');
@@ -229,4 +238,8 @@ Image.square-button-icon
     border-width: 1px;
     border-color: black;
     background-color: #383838;
+}
+
+.link-cursor {
+    cursor: link;
 }

@@ -34,7 +34,7 @@ namespace Unity.MemoryProfiler.Editor.UI
         /// </summary>
         internal static readonly GUIContent SceneIconContent = EditorGUIUtility.IconContent("SceneAsset Icon");
 
-        internal static Dictionary<string, GUIContent> IconContent = new Dictionary<string, GUIContent>();
+        internal static readonly Dictionary<string, GUIContent> IconContent = new Dictionary<string, GUIContent>();
 
         public static GUIContent GetIcon(ObjectData data, string typeName, CachedSnapshot cs)
         {

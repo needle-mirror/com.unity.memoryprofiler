@@ -202,8 +202,11 @@ namespace Unity.MemoryProfiler.Editor.UI
                 k_UxmlIdentifier_TreeViewColumn__Size,
                 TextContent.AllocatedSizeTableColumnHeader,
                 k_DefaultColumnWidth,
-                m_SizeCellRenderer.CreateMemorySizeBinding<MemoryMapBreakdownModel.ItemData>(
-                    item => item.TotalSize),
+                m_SizeCellRenderer.CreateDualMemorySizeBinding<MemoryMapBreakdownModel.ItemData>(
+                    item => new MemorySize(item.SpanSize, item.TotalSize.Resident),
+                    CountedSizeOfExcludedItem,
+                    TextContent.MemoryMapExcludedSizeCellTooltipFormat,
+                    useResident: false),
                 makeCell: MakeCellForSizeColumn,
                 visible: TableMode != AllTrackedMemoryTableMode.OnlyResident,
                 sumProvider: () => m_Model?.TotalMemorySize.Committed ?? 0);
@@ -274,9 +277,15 @@ namespace Unity.MemoryProfiler.Editor.UI
 
         VisualElement MakeCellForSizeColumn()
         {
-            var cell = new Label();
+            var cell = new DualSizeCell();
             cell.AddToClassList("memory-map-breakdown-view__tree-view__size");
             return cell;
+        }
+
+        MemorySize? CountedSizeOfExcludedItem(int itemId)
+        {
+            var itemData = m_TreeView.GetItemDataForId<MemoryMapBreakdownModel.ItemData>(itemId);
+            return itemData.IsExcludedFromTotal ? itemData.TotalSize : (MemorySize?)null;
         }
 
         Action<VisualElement, int> BindCellForResidentSizeColumn()

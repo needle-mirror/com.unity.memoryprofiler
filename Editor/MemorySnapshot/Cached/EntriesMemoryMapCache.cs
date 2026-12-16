@@ -170,7 +170,7 @@ namespace Unity.MemoryProfiler.Editor
                 if (m_ItemsCount == 0)
                     return;
 
-                var merger = new ManagedObjectPieceMerger((i, address, size, _, source) => action(i, address, size, source));
+                var merger = new ItemPieceMerger((i, address, size, _, source) => action(i, address, size, source));
 
                 SourceIndex? currentSystemRegion = null;
                 var currentSystemRegionEnd = 0UL;
@@ -194,7 +194,7 @@ namespace Unity.MemoryProfiler.Editor
                         // with fake address and without system regions root.
                         // Managed heap items are kept too: regions only describe residency,
                         // and the managed heap can grow after the regions were captured.
-                        if (!currentSystemRegion.HasValue && (cur.Source.Id != SourceIndex.SourceId.GfxResource) && !IsManagedHeapItem(cur.Source.Id))
+                        if (!currentSystemRegion.HasValue && !IsCountedOutsideSystemRegions(cur.Source.Id))
                             continue;
                     }
 
@@ -228,6 +228,40 @@ namespace Unity.MemoryProfiler.Editor
             static bool IsManagedHeapItem(SourceIndex.SourceId id) =>
                 id is SourceIndex.SourceId.ManagedObject or SourceIndex.SourceId.ManagedHeapSection;
 
+            /// <summary>
+            /// Whether an item outside every system region still counts towards the snapshot total.
+            /// Native items there are mostly the capture's own memory, allocated after the regions were queried.
+            /// </summary>
+            public static bool IsCountedOutsideSystemRegions(SourceIndex.SourceId id) =>
+                id == SourceIndex.SourceId.GfxResource || IsManagedHeapItem(id);
+
+            /// <summary>
+            /// The byte count part of the subtree at <paramref name="index"/>, which must start outside every system region,
+            /// that the flat scans count. Applies the flat scans' rules to every span in the subtree.
+            /// </summary>
+            public ulong GetCountedSizeOutsideSystemRegions(long index)
+            {
+                Build();
+
+                SourceIndex? currentSystemRegion = null;
+                var currentSystemRegionEnd = 0UL;
+                var counted = 0UL;
+                var last = index + m_CombinedData[index].ChildrenCount;
+                for (var i = index; i <= last; i++)
+                {
+                    var cur = m_CombinedData[i];
+                    UpdateCurrentSystemRegion(cur, ref currentSystemRegion, ref currentSystemRegionEnd);
+
+                    if (cur.Source.Id == SourceIndex.SourceId.None)
+                        continue;
+                    if (!currentSystemRegion.HasValue && !IsCountedOutsideSystemRegions(cur.Source.Id))
+                        continue;
+
+                    counted += m_CombinedData[i + 1].Address - cur.Address;
+                }
+                return counted;
+            }
+
             public delegate void ForEachFlatWithResidentSizeAction(long index, ulong address, ulong size, ulong residentSize, SourceIndex source);
 
             /// <summary>
@@ -240,7 +274,7 @@ namespace Unity.MemoryProfiler.Editor
                 if (m_ItemsCount == 0)
                     return;
 
-                var merger = new ManagedObjectPieceMerger(action);
+                var merger = new ItemPieceMerger(action);
 
                 SourceIndex? currentSystemRegion = null;
                 var currentSystemRegionEnd = 0UL;
@@ -279,7 +313,7 @@ namespace Unity.MemoryProfiler.Editor
                             // capture and regions capture.
                             // Managed heap items are kept (with zero resident size), as the heap
                             // can grow after the regions were captured.
-                            if (!IsManagedHeapItem(cur.Source.Id))
+                            if (!IsCountedOutsideSystemRegions(cur.Source.Id))
                                 continue;
                         }
                         else if (m_Snapshot.HasSystemMemoryResidentPages)
@@ -295,8 +329,8 @@ namespace Unity.MemoryProfiler.Editor
                 merger.Flush();
             }
 
-            // A managed object split at system region boundaries is reported once, as the sum of its adjacent pieces.
-            struct ManagedObjectPieceMerger
+            // A managed object or native item split at system region boundaries is reported once, as the sum of its adjacent pieces.
+            struct ItemPieceMerger
             {
                 readonly ForEachFlatWithResidentSizeAction m_Action;
                 bool m_HasPending;
@@ -304,7 +338,7 @@ namespace Unity.MemoryProfiler.Editor
                 ulong m_Address, m_Size, m_ResidentSize;
                 SourceIndex m_Source;
 
-                public ManagedObjectPieceMerger(ForEachFlatWithResidentSizeAction action)
+                public ItemPieceMerger(ForEachFlatWithResidentSizeAction action)
                 {
                     m_Action = action;
                     m_HasPending = false;
@@ -323,7 +357,7 @@ namespace Unity.MemoryProfiler.Editor
                     }
 
                     Flush();
-                    if (source.Id != SourceIndex.SourceId.ManagedObject)
+                    if (source.Id is not (SourceIndex.SourceId.ManagedObject or SourceIndex.SourceId.NativeMemoryRegion or SourceIndex.SourceId.NativeAllocation or SourceIndex.SourceId.NativeObject))
                     {
                         m_Action(index, address, size, residentSize, source);
                         return;
@@ -587,7 +621,8 @@ namespace Unity.MemoryProfiler.Editor
                         bool valid = (size > 0) && !name.Contains("Virtual Memory") && address != 0UL;
 
                         return (valid, address, size);
-                    });
+                    },
+                    regionBoundaries);
 
                 // Add Mono reported managed sections
                 m_ItemsCount = AddPoints(
@@ -617,7 +652,8 @@ namespace Unity.MemoryProfiler.Editor
                         var size = m_Snapshot.NativeAllocations.Size[i];
                         bool valid = (size > 0);
                         return (valid, address, size);
-                    });
+                    },
+                    regionBoundaries);
 
                 // Add native objects
                 m_ItemsCount = AddPoints(
@@ -637,7 +673,8 @@ namespace Unity.MemoryProfiler.Editor
                         var size = useAllocationIndex ? m_Snapshot.NativeAllocations.Size[allocationIndex] : m_Snapshot.NativeObjects.Size[i];
                         bool valid = (size > 0);
                         return (valid, address, size);
-                    });
+                    },
+                    regionBoundaries);
 
                 // Add managed objects
                 m_ItemsCount = AddPoints(

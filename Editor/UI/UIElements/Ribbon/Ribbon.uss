@@ -42,10 +42,15 @@
     flex-direction: row;
     justify-content: flex-start;
     flex-grow: 1;
+    flex-shrink: 1;
+    min-width: 0;
 }
 
 .ribbon__button
 {
+    flex-shrink: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
     background-color: rgba(0, 0, 0, 0);
 
     border-radius: 0;

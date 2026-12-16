@@ -265,26 +265,17 @@ namespace Unity.MemoryProfiler.Editor.UI
             var allocationRootsToSplit = new List<string>(MemoryProfilerSettings.AlwaysSplitRootAllocations);
             if (args.AllocationRootNamesToSplitIntoSuballocations != null)
                 allocationRootsToSplit.AddRange(args.AllocationRootNamesToSplitIntoSuballocations);
-            var areaAndObjectNamesToSplit = new (string, string)[allocationRootsToSplit.Count];
-
-            for (var i = 0; i < allocationRootsToSplit.Count; i++)
-            {
-                var areaAndObjectName = allocationRootsToSplit[i].Split(':');
-                areaAndObjectNamesToSplit[i] =
-                    (areaAndObjectName[0],
-                    areaAndObjectName.Length > 1 ? areaAndObjectName[1] : null);
-            }
 
             for (long i = 0; i < snapshot.NativeRootReferences.Count; i++)
             {
-                foreach (var areaAndObjectName in areaAndObjectNamesToSplit)
+                var rootAreaName = snapshot.NativeRootReferences.AreaName[i];
+                var rootObjectName = snapshot.NativeRootReferences.ObjectName[i];
+                foreach (var rootToSplit in allocationRootsToSplit)
                 {
-                    if (snapshot.NativeRootReferences.AreaName[i] == areaAndObjectName.Item1)
+                    if (AllocationRootNameUtility.Matches(rootToSplit, rootAreaName, rootObjectName))
                     {
-                        if (string.IsNullOrEmpty(areaAndObjectName.Item2) || snapshot.NativeRootReferences.ObjectName[i] == areaAndObjectName.Item2)
-                        {
-                            context.NativeRootReference2UnsafeAllocations2SizeMap.Add(new SourceIndex(SourceIndex.SourceId.NativeRootReference, i), new MemorySizeTreeNode(new MemorySize(), new Dictionary<SourceIndex, MemorySizeTreeNode>()));
-                        }
+                        context.NativeRootReference2UnsafeAllocations2SizeMap.Add(new SourceIndex(SourceIndex.SourceId.NativeRootReference, i), new MemorySizeTreeNode(new MemorySize(), new Dictionary<SourceIndex, MemorySizeTreeNode>()));
+                        break;
                     }
                 }
             }
@@ -955,6 +946,8 @@ namespace Unity.MemoryProfiler.Editor.UI
                     };
 
                 GroupItems(snapshot, nativeRootReference2TotalMap, NativeRootReference2Name, NativeRootReference2GroupKey, GroupKey2Name, false, out var nativeRootReferenceGroupName2TreeMap, in args, nativeRootReference2UnsafeAllocations2SizeMap, Allocation2Name);
+                // MemoryLabel area and object names may use '.' and '/' to define sub-groups.
+                nativeRootReferenceGroupName2TreeMap = NestByHierarchicalNames(nativeRootReferenceGroupName2TreeMap);
 
                 SourceIndex GroupKey2Index(string x) => new SourceIndex();
                 // The "Unrooted" subsystem group gets its own Selection Details description, shared with the Roots &
@@ -1256,6 +1249,137 @@ namespace Unity.MemoryProfiler.Editor.UI
                 // Add object to corresponding type entry in map.
                 group2itemsMap.GetAndAddToListOrCreateList(itemGroupKey, treeItem);
             }
+        }
+
+        /// <summary>A sub-group while the hierarchy is assembled; turned into a <see cref="TreeViewItemData{T}"/> group row by <see cref="BuildChildrenOfHierarchyNode"/>.</summary>
+        class NameHierarchyNode
+        {
+            public readonly string Name;
+            /// <summary>Sub-groups, keyed by name.</summary>
+            public readonly Dictionary<string, NameHierarchyNode> Children = new Dictionary<string, NameHierarchyNode>();
+            /// <summary>The original items (objects) that live directly in this group.</summary>
+            public readonly List<TreeViewItemData<AllTrackedMemoryModel.ItemData>> Leaves = new List<TreeViewItemData<AllTrackedMemoryModel.ItemData>>();
+
+            public NameHierarchyNode(string name) => Name = name;
+
+            public NameHierarchyNode GetOrAddChild(string name)
+            {
+                if (!Children.TryGetValue(name, out var child))
+                    Children.Add(name, child = new NameHierarchyNode(name));
+                return child;
+            }
+        }
+
+        /// <summary>
+        /// Turns '.' and '/' in area and object names into sub-groups. Returns the input unchanged if no name contains a separator.
+        /// An item whose name equals that of a sub-group at the same level is placed inside that sub-group.
+        /// </summary>
+        internal Dictionary<string, List<TreeViewItemData<AllTrackedMemoryModel.ItemData>>> NestByHierarchicalNames(
+            Dictionary<string, List<TreeViewItemData<AllTrackedMemoryModel.ItemData>>> area2Items)
+        {
+            // Fast path: most snapshots have no separators, so don't rebuild the tree for them.
+            var needsNesting = false;
+            foreach (var group in area2Items)
+            {
+                if (AllocationRootNameUtility.ContainsHierarchySeparator(group.Key))
+                {
+                    needsNesting = true;
+                    break;
+                }
+                foreach (var item in group.Value)
+                {
+                    if (AllocationRootNameUtility.ContainsHierarchySeparator(item.data.Name))
+                    {
+                        needsNesting = true;
+                        break;
+                    }
+                }
+                if (needsNesting)
+                    break;
+            }
+            if (!needsNesting)
+                return area2Items;
+
+            // Pass 1: sort every item into a tree of name nodes. Areas with a shared first segment end up under one root.
+            var roots = new Dictionary<string, NameHierarchyNode>();
+            foreach (var group in area2Items)
+            {
+                // The area name's last segment is the node the area's items are attached to.
+                NameHierarchyNode areaNode = null;
+                foreach (var areaSegment in AllocationRootNameUtility.SplitHierarchy(group.Key))
+                {
+                    if (areaNode != null)
+                        areaNode = areaNode.GetOrAddChild(areaSegment);
+                    else if (!roots.TryGetValue(areaSegment, out areaNode))
+                        roots.Add(areaSegment, areaNode = new NameHierarchyNode(areaSegment));
+                }
+
+                foreach (var item in group.Value)
+                {
+                    // All but the last segment of the object name are sub-groups below the area; the last is the item's own display name.
+                    var node = areaNode;
+                    var nested = false;
+                    var leafName = item.data.Name;
+                    var segments = AllocationRootNameUtility.SplitHierarchy(leafName);
+                    while (segments.MoveNext())
+                    {
+                        if (segments.IsLast)
+                            leafName = segments.Current;
+                        else
+                        {
+                            node = node.GetOrAddChild(segments.Current);
+                            nested = true;
+                        }
+                    }
+
+                    if (!nested)
+                    {
+                        node.Leaves.Add(item);
+                        continue;
+                    }
+
+                    // Same item (id, size, source, children) under its shortened name.
+                    var data = item.data;
+                    node.Leaves.Add(new TreeViewItemData<AllTrackedMemoryModel.ItemData>(
+                        item.id,
+                        new AllTrackedMemoryModel.ItemData(leafName, data.TotalSize, data.Source, data.ChildCount)
+                        { Unreliable = data.Unreliable, WarningInfo = data.WarningInfo },
+                        item.hasChildren ? new List<TreeViewItemData<AllTrackedMemoryModel.ItemData>>(item.children) : null));
+                }
+            }
+
+            // Pass 2: turn the name nodes into group rows, bottom up, so group sizes and warnings can be summed from their children.
+            var result = new Dictionary<string, List<TreeViewItemData<AllTrackedMemoryModel.ItemData>>>(roots.Count);
+            foreach (var root in roots)
+                result.Add(root.Key, BuildChildrenOfHierarchyNode(root.Value));
+            return result;
+        }
+
+        /// <summary>Builds the rows below a node: its sub-groups first, then its remaining items.</summary>
+        List<TreeViewItemData<AllTrackedMemoryModel.ItemData>> BuildChildrenOfHierarchyNode(NameHierarchyNode node)
+        {
+            var children = new List<TreeViewItemData<AllTrackedMemoryModel.ItemData>>(node.Children.Count + node.Leaves.Count);
+            var looseLeaves = new List<TreeViewItemData<AllTrackedMemoryModel.ItemData>>(node.Leaves.Count);
+            foreach (var leaf in node.Leaves)
+            {
+                // An item named like a sibling group (e.g. "Layout" next to "Layout.Cache") moves into that group, so the tree never has two same-named siblings.
+                if (node.Children.TryGetValue(leaf.data.Name, out var sameNamedGroup))
+                    sameNamedGroup.Leaves.Add(leaf);
+                else
+                    looseLeaves.Add(leaf);
+            }
+            foreach (var child in node.Children.Values)
+            {
+                // Group rows are synthetic: they have no source of their own and take their size and warnings from their contents.
+                var grandChildren = BuildChildrenOfHierarchyNode(child);
+                children.Add(new TreeViewItemData<AllTrackedMemoryModel.ItemData>(
+                    m_ItemId++,
+                    new AllTrackedMemoryModel.ItemData(child.Name, SumListMemorySize(grandChildren), new SourceIndex(), childCount: grandChildren.Count)
+                    { WarningInfo = AggregateWarningInfo(grandChildren) },
+                    grandChildren));
+            }
+            children.AddRange(looseLeaves);
+            return children;
         }
 
         void GroupItemsNested<T>(

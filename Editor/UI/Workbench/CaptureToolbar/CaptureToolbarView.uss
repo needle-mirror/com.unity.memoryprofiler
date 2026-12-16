@@ -158,10 +158,19 @@
     padding: 0;
     margin-left: 3px;
     margin-right: -1px;
+    margin-top: 0;
+    margin-bottom: 0;
 
     border-width: 0;
     border-radius: 0;
     background-color: rgba(0, 0, 0, 0);
+}
+
+.unity-toolbar-button > Image.icon-button
+{
+    align-self: center;
+    margin-top: 0;
+    margin-bottom: 0;
 }
 
 .drop-down-toggle__drop-down-part__arrow-icon
@@ -253,4 +262,7 @@ ToolbarButton.icon-button
 ToolbarButton.square-icon-button
 {
     padding-top: 0;
+    padding-bottom: 0;
+    justify-content: center;
+    align-items: center;
 }

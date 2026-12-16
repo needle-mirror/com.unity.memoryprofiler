@@ -8,6 +8,38 @@ All notable changes to this package will be documented in this file.
 
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/) and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
+## [1.2.2] - 2026-12-16
+
+### Added
+
+- Added a prompt before taking a capture when the capture target was reset to the Editor since the last capture, for example after a Player connection was lost, so the Editor isn't captured by accident. The prompt can be opted out of for the current Editor session.
+- Added support for hierarchical `MemoryLabel` names. A `.` or `/` in the area or object name of a label now groups the label into sub-groups in the Unity Subsystems tree of the All Of Memory breakdown, for example `Layout.Cache` is listed as `Cache` inside a `Layout` group. Separators inside `<>`, `()` and `[]` are ignored.
+
+### Changed
+
+- Noticeably improved the build time of the All Of Memory comparison, especially for large captures and in Editors running under Mono. Items are now matched by their exact names, so names that differ only in characters that culture-aware comparison ignores, such as zero-width characters, are no longer merged into one item.
+- Improved the performance of selecting objects in a snapshot with call-stack information. The call-stack information is now generated async. Once completed, only the first 2 unique call-stacks with the biggest cumulative memory allocated under them are added to the UI to provide a snappy interaction. All further call-stacks can be copied to the clipboard or added to the UI with a button after the first 2 entries. The Memory Label, allocation count and cumulative allocated amounts are also added to the foldout titles. By default only the address of the first allocation per memory region is listed before the call-stack, but an option was added to list all of them.
+- Managed heap sections are no longer labelled "Active Managed Heap Section" in the Memory Map table and the "Empty Heap Space" description no longer claims that the section at the highest address is the one new objects are allocated in. The Boehm garbage collector, which backs Mono and IL2CPP, has no such section and allocates from free blocks across all heap sections.
+
+### Fixed
+
+- Fixed the "List all Allocations" and "Hide Allocation List" buttons in the Selected Item Details losing the selected item when they rebuilt the All Of Memory table. The selected item is now kept selected and in view ([UUM-142858](https://issuetracker.unity3d.com/product/unity/issues/guid/UUM-142858)).
+- The call-stacks displayed in the Selection details when examining native memory usage from snapshots with recorded call-stack information was potentially listing the same call-stacks multiple times for repeated allocations rooted to the same object. The call-stack information is now properly deduplicated before getting added to the UI sorted in descending order by the total amount allocated for each unique call-stack.
+- Fixed allocation root names containing `::`, such as `GfxTaskExecutorD3D12::Task`, being cut off when listing the allocations of a root separately in the All Of Memory breakdown.
+- Fixed the "Invalid Path" dialog in the Memory Profiler preferences showing up a second time after dismissing it when entering a snapshot path that is not relative.
+- Fixed the Memory Map's "Allocated Memory In Table" exceeding its "Total Memory In Snapshot". Native memory that the capture itself allocated after the operating system's memory regions had been queried, such as the Memory Profiler's own snapshot buffers, lies outside every reported system region. The total never counted it, but the table did. Such items stay listed in the table, but their size is now shown struck-through and dimmed, with only the part that is counted, such as managed memory inside them, shown as the size. Their tooltip and Selection Details explain why, and both totals now agree.
+- Fixed native allocations being missing from the Memory Map and Roots & Impact totals, and an error being logged when opening the snapshot, if an allocation's memory region started just before an operating system memory region and ended inside it. Memory outside the operating system's reported regions is still not counted, and is shown struck out in the Memory Map table.
+- Fixed managed objects missing from snapshots when they were only referenced from a struct's static field of its own type ([UUM-159509](https://issuetracker.unity3d.com/product/unity/issues/guid/UUM-159509)).
+- Fixed native call stacks captured on macOS showing "???" for every frame that could not be symbolicated in the Selected Item Details panel. These frames are now left out of the simplified call stacks ([UUM-143039](https://issuetracker.unity3d.com/product/unity/issues/guid/UUM-143039)).
+- Fixed Memory Map search not matching addresses with 0x prefix ([UUM-157155](https://issuetracker.unity3d.com/product/unity/issues/guid/UUM-157155)).
+- Fixed unclosed Unity version tag in `Unity.MemoryProfiler.Editor.csproj` ([UUM-163880](https://issuetracker.unity3d.com/product/unity/issues/guid/UUM-163880)).
+- Fixed the Capture button's drop-down arrow and the toolbar icons being misaligned, and the foldout arrows in the Status filter drop-down being clipped, with the latest editor theme.
+- Fixed the table footer option checkboxes being cut off, and the help and menu toolbar icons being misaligned, with the latest editor theme.
+- Fixed the session entries in the snapshot list looking disabled and being misaligned with their foldout arrows. Clicking a session entry now also expands or collapses it.
+- Fixed the tabs of the References section being cut off beyond the edge of the Selected Item Details panel when it is narrow. Their labels are now shortened instead.
+- Fixed Memory Profiler icons being loaded at the lower resolution and looking blurry on displays with a fractional scaling factor such as 125% or 150%.
+- Fixed a selected collapsed row expanding when sorting the table in the Memory Profiler window. Selected row now keeps its previous expanded or collapsed state after sorting ([UUM-144442](https://issuetracker.unity3d.com/product/unity/issues/guid/UUM-144442)).
+
 ## [1.2.1] - 2026-11-20
 
 ### Added

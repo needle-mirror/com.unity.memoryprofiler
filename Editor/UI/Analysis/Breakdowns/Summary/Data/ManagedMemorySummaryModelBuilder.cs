@@ -44,7 +44,7 @@ namespace Unity.MemoryProfiler.Editor.UI
                     : string.Format(TextContent.ManagedDomainDescriptionStaticFieldAddendumOneSnapshot, EditorUtility.FormatBytes(a.VMStaticFields)))
                     , null),
                     new MemorySummaryModel.Row(SummaryTextContent.kManagedMemoryCategoryObjects, a.Objects, b.Objects, "objects", TextContent.ManagedObjectsDescription, null),
-                    new MemorySummaryModel.Row(SummaryTextContent.kManagedMemoryCategoryFreeHeap, a.EmptyHeapSpace, b.EmptyHeapSpace, "free-in-active-heap-section", TextContent.EmptyActiveHeapDescription, null),
+                    new MemorySummaryModel.Row(SummaryTextContent.kManagedMemoryCategoryFreeHeap, a.EmptyHeapSpace, b.EmptyHeapSpace, "empty-heap-space", TextContent.EmptyHeapSpaceDescription, null),
                 },
                 null);
         }

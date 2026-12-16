@@ -29,6 +29,7 @@ namespace Unity.MemoryProfiler.Editor.UI
         SelectableLabel = 1 << 1,
         ShowTitle = 1 << 2,
         EnableRichText = 1 << 3,
+        LoadingIndicator = 1 << 4,
         Button = 1 << 5,
         Toggle = 1 << 6,
         ToggleOn = 1 << 7,
@@ -131,7 +132,7 @@ namespace Unity.MemoryProfiler.Editor.UI
             //FullDetailsAsCSV,
         }
 
-        public static string[] CopyDetailsOptionText = new string[]
+        public static readonly string[] CopyDetailsOptionText = new string[]
         {
             TextContent.CopyButtonDropdownOptionFullTitle,
             TextContent.CopyButtonDropdownOptionObjectName,
@@ -139,7 +140,7 @@ namespace Unity.MemoryProfiler.Editor.UI
             TextContent.CopyButtonDropdownOptionNativeTypeName,
         };
 
-        public static GUIContent[] CopyDetailsOptionLabels = new GUIContent[]
+        public static readonly GUIContent[] CopyDetailsOptionLabels = new GUIContent[]
         {
             new GUIContent(CopyDetailsOptionText[(int)CopyDetailsOption.FullTitle]),
             new GUIContent(CopyDetailsOptionText[(int)CopyDetailsOption.NativeObjectName]),
@@ -167,6 +168,7 @@ namespace Unity.MemoryProfiler.Editor.UI
         List<DetailsGroup> m_DetailsGroups = new List<DetailsGroup>();
         Dictionary<string, DetailsGroup> m_DetailsGroupsByGroupName = new Dictionary<string, DetailsGroup>();
         Dictionary<string, DetailsGroup> m_ActiveDetailsGroupsByGroupName = new Dictionary<string, DetailsGroup>();
+        Dictionary<string, Action> m_PendingGroupPopulation = new Dictionary<string, Action>();
         struct DetailsGroup
         {
             public VisualElement Root => Foldout;
@@ -176,18 +178,30 @@ namespace Unity.MemoryProfiler.Editor.UI
             public void Clear()
             {
                 var foldoutState = Foldout.value;
+                foreach (var indicator in Content.Query<ActivityIndicatorOverlay>().ToList())
+                    indicator.Hide();
                 Content.Clear();
 
                 var foldoutSessionStateKey = SelectedItemDetailsPanel.GetFoldoutSessionStateKey(Foldout.text);
                 SessionState.SetBool(foldoutSessionStateKey, foldoutState);
             }
         }
+        internal const string FoldoutWithSummaryUssClass = "selected-item-details__group__grouped-item__foldout--with-summary";
+        internal const string FoldoutSummaryUssClass = "selected-item-details__group__grouped-item__foldout-summary";
+        internal const string CallStacksSummaryEndUssClass = "selected-item-details__call-stacks__summary-end";
+        internal const string CallStacksActionUssClass = "selected-item-details__call-stacks__action";
+        internal const string CallStacksActionAfterCallStacksUssClass = "selected-item-details__call-stacks__action--after-call-stacks";
+
+        internal const string CopyButtonUssClass = "selected-item-details__group__grouped-item__copy-button";
+
+
         public const string GroupNameBasic = "Basic";
         public const string GroupNameImpact = "Memory Impact";
         public const string GroupNameMetaData = "MetaData";
         public const string GroupNameHelp = "Help";
         public const string GroupNameAdvanced = "Advanced";
         public const string GroupNameDebug = "Debug"; // Only useful for Memory Profiler developers or _maybe_ for bug reports
+        public const string GroupNameCallStackOptions = "Call Stack Options";
         public const string GroupNameCallStacks = "Call Stack Info"; // Only useful for captures from Players and Editors build from source code with RECORD_ALLOCATION_SITES and ENABLE_STACKS_ON_ALL_ALLOCS defined
 
 
@@ -418,6 +432,11 @@ namespace Unity.MemoryProfiler.Editor.UI
             groupData.Foldout.RegisterValueChangedCallback((evt) =>
             {
                 SessionState.SetBool(foldoutSessionStateKey, evt.newValue);
+                if (evt.newValue && m_PendingGroupPopulation.TryGetValue(name, out var populate))
+                {
+                    m_PendingGroupPopulation.Remove(name);
+                    populate();
+                }
             });
             groupData.Foldout.text = name;
             m_DetailsGroups.Add(groupData);
@@ -539,30 +558,102 @@ namespace Unity.MemoryProfiler.Editor.UI
             return groupItem;
         }
 
-        public void AddSubGroup(string parentGroupName, string subGroupName)
+        public void AddSubGroup(string parentGroupName, string subGroupName, bool expandedByDefault = true, bool placeFirst = false, Action populateOnFirstExpand = null)
         {
-            if (m_DetailsGroupsByGroupName.TryGetValue(subGroupName, out var subGroupItem))
-            {
-                // ensure it is added as a child and didn't get cleared out inbetween
-                var parentGroup = AddGroupItem(parentGroupName);
-                if (!parentGroup.Content.Contains(subGroupItem.Root))
-                    parentGroup.Content.Add(subGroupItem.Root);
+            if (!m_DetailsGroupsByGroupName.TryGetValue(subGroupName, out var subGroupItem))
+                subGroupItem = CreateDetailsGroup(subGroupName, expandedByDefault, parentGroupName);
+
+            // ensure it is added as a child and didn't get cleared out inbetween
+            var parentGroup = AddGroupItem(parentGroupName);
+            if (placeFirst)
+                parentGroup.Content.Insert(0, subGroupItem.Root);
+            else if (!parentGroup.Content.Contains(subGroupItem.Root))
+                parentGroup.Content.Add(subGroupItem.Root);
+
+            m_PendingGroupPopulation.Remove(subGroupName);
+            if (populateOnFirstExpand == null)
                 return;
-            }
-            CreateDetailsGroup(subGroupName, parentGroup: parentGroupName);
+
+            AddGroupItem(subGroupName);
+            if (subGroupItem.Foldout.value)
+                populateOnFirstExpand();
+            else
+                m_PendingGroupPopulation[subGroupName] = populateOnFirstExpand;
         }
 
-        public void AddDynamicElement(string groupName, string title, string content, string tooltip = null, SelectedItemDynamicElementOptions options = SelectedItemDynamicElementOptions.ShowTitle | SelectedItemDynamicElementOptions.SelectableLabel, Action onInteraction = null, string documentationUrl = null)
+        public class DynamicReplacableElement
+        {
+            public VisualElement ReplaceableElement;
+            public string GroupName;
+            public DynamicReplacableElement(VisualElement replaceableElement, string groupName)
+            {
+                this.ReplaceableElement = replaceableElement;
+                this.GroupName = groupName;
+            }
+        }
+
+        public DynamicReplacableElement ReplaceDynamicElement(DynamicReplacableElement elementToReplace, string title, string content, string tooltip = null, SelectedItemDynamicElementOptions options = SelectedItemDynamicElementOptions.ShowTitle | SelectedItemDynamicElementOptions.SelectableLabel, Action onInteraction = null, Action onCopy = null, string copyTooltip = null, string subFoldoutSummary = null)
+        {
+            var groupItem = AddGroupItem(elementToReplace.GroupName);
+            var index = groupItem.Content.IndexOf(elementToReplace.ReplaceableElement);
+            if (elementToReplace.ReplaceableElement != null)
+            {
+                foreach (var indicator in elementToReplace.ReplaceableElement.Query<ActivityIndicatorOverlay>().ToList())
+                    indicator.Hide();
+            }
+            groupItem.Content.Remove(elementToReplace.ReplaceableElement);
+            return AddDynamicElement(elementToReplace.GroupName, title, content, tooltip, options, onInteraction, insertionIndex: index, onCopy: onCopy, copyTooltip: copyTooltip, subFoldoutSummary: subFoldoutSummary);
+        }
+
+        /// <summary>
+        /// The index of <paramref name="element"/> within its group's content, or -1 if it isn't part of it.
+        /// </summary>
+        public int IndexOfDynamicElement(DynamicReplacableElement element)
+        {
+            if (element?.ReplaceableElement == null)
+                return -1;
+            return AddGroupItem(element.GroupName).Content.IndexOf(element.ReplaceableElement);
+        }
+
+        public bool IsSubFoldoutExpanded(DynamicReplacableElement element) =>
+            element?.ReplaceableElement is Foldout foldout && foldout.value;
+
+        /// <summary>
+        /// With <see cref="SelectedItemDynamicElementOptions.SubFoldout"/>, <c>subFoldoutSummary</c> stays visible on the right of the foldout title, which is truncated instead when there is not enough space.
+        /// </summary>
+        public DynamicReplacableElement AddDynamicElement(string groupName, string title, string content, string tooltip = null, SelectedItemDynamicElementOptions options = SelectedItemDynamicElementOptions.ShowTitle | SelectedItemDynamicElementOptions.SelectableLabel, Action onInteraction = null, int insertionIndex = -1, string documentationUrl = null, Action onCopy = null, string copyTooltip = null, string subFoldoutSummary = null)
         {
             if (groupName == GroupNameDebug && !ShowDebugInfo)
-                return;
+                return null;
 
             var groupItem = AddGroupItem(groupName);
 
+            if (options.HasFlag(SelectedItemDynamicElementOptions.LoadingIndicator))
+            {
+                var row = new VisualElement();
+                row.style.flexDirection = FlexDirection.Row;
+                row.style.alignItems = Align.Center;
+                var indicator = new ActivityIndicatorOverlay();
+                var label = new Label(title);
+                label.style.marginLeft = 4;
+                row.Add(indicator);
+                row.Add(label);
+                if (options.HasFlag(SelectedItemDynamicElementOptions.PlaceFirstInGroup))
+                    groupItem.Content.Insert(0, row);
+                else if (insertionIndex >= 0 && insertionIndex < groupItem.Content.childCount)
+                    groupItem.Content.Insert(insertionIndex, row);
+                else
+                    groupItem.Content.Add(row);
+                indicator.Show();
+                return new DynamicReplacableElement(row, groupName);
+            }
+
             var groupedItem = m_SelectedItemDetailsGroupedItemUxmlPathViewTree.Clone();
+            groupedItem.viewDataKey = $"{groupName}_{title}";
             groupedItem.Q("selected-item-details__grouped-item__container").AddToClassList($"selected-item-details__grouped-item__{title.ToLower()}");
 
             var subFoldout = groupedItem.Q<Foldout>("selected-item-details__group__grouped-item__foldout");
+            subFoldout.viewDataKey = $"{groupName}_{title}_subFoldout";
             UIElementsHelper.SetVisibility(subFoldout, options.HasFlag(SelectedItemDynamicElementOptions.SubFoldout));
             if (options.HasFlag(SelectedItemDynamicElementOptions.SubFoldout))
             {
@@ -591,18 +682,41 @@ namespace Unity.MemoryProfiler.Editor.UI
                     documentationButton.AddToClassList("icon-button__help-icon");
                     subFoldout.Q<Toggle>().Add(documentationButton);
                 }
+
+                if (!string.IsNullOrEmpty(subFoldoutSummary))
+                {
+                    subFoldout.AddToClassList(FoldoutWithSummaryUssClass);
+                    var foldoutToggle = subFoldout.Q<Toggle>();
+                    foldoutToggle.tooltip = title;
+                    var summaryLabel = new Label(subFoldoutSummary);
+                    summaryLabel.AddToClassList(FoldoutSummaryUssClass);
+                    foldoutToggle.Add(summaryLabel);
+                }
+
+                if (onCopy != null)
+                {
+                    var copyButton = new Button(onCopy) { tooltip = copyTooltip };
+                    copyButton.AddToClassList("icon-button");
+                    copyButton.AddToClassList(CopyButtonUssClass);
+                    copyButton.AddToClassList("icon-button__copy-icon");
+                    subFoldout.Q<Toggle>().Add(copyButton);
+                }
             }
 
             if (options.HasFlag(SelectedItemDynamicElementOptions.PlaceFirstInGroup))
                 groupItem.Content.Insert(0, groupedItem);
+            else if (insertionIndex >= 0 && insertionIndex < groupItem.Content.childCount)
+                groupItem.Content.Insert(insertionIndex, groupedItem);
             else
                 groupItem.Content.Add(groupedItem);
             var titleLabel = groupedItem.Q<Label>("selected-item-details__grouped-item__label");
             var button = groupedItem.Q<Button>("selected-item-details__grouped-item__button");
             UIElementsHelper.SetVisibility(button, false);
+            button.viewDataKey = $"{groupName}_{title}_button";
 
             var toggle = groupedItem.Q<Toggle>("selected-item-details__grouped-item__toggle");
             UIElementsHelper.SetVisibility(toggle, false);
+            toggle.viewDataKey = $"{groupName}_{title}_toggle";
 
             var simpleTextContentLabel = groupedItem.Q<Label>("selected-item-details__grouped-item__content");
             var richTextContentLabel = groupedItem.Q<Label>("selected-item-details__grouped-item__content_rich-text-label");
@@ -610,6 +724,8 @@ namespace Unity.MemoryProfiler.Editor.UI
             richTextContentLabel.RegisterCallback<PointerDownLinkTagEvent>(OnDescriptionLabelLinkSelected);
             richTextContentLabel.RegisterCallback<PointerOverLinkTagEvent>(OnLabelLinkPointerOver);
             richTextContentLabel.RegisterCallback<PointerOutLinkTagEvent>(OnLabelLinkPointerOut);
+            richTextContentLabel.RegisterCallback<DetachFromPanelEvent>(OnLinkEventSubscriberDetachedFromPanel);
+            richTextContentLabel.RegisterCallback<AttachToPanelEvent>(OnLinkEventSubscriberAttachedToPanel);
             var usedContentLabel = options.HasFlag(SelectedItemDynamicElementOptions.EnableRichText) ? richTextContentLabel : simpleTextContentLabel;
 
             var simpleTextSelectableLabel = groupedItem.Q<TextField>("selected-item-details__grouped-item__content_selectable-label");
@@ -618,6 +734,8 @@ namespace Unity.MemoryProfiler.Editor.UI
             richTextSelectableLabel.RegisterCallback<PointerDownLinkTagEvent>(OnDescriptionLabelLinkSelected);
             richTextSelectableLabel.RegisterCallback<PointerOverLinkTagEvent>(OnLabelLinkPointerOver);
             richTextSelectableLabel.RegisterCallback<PointerOutLinkTagEvent>(OnLabelLinkPointerOut);
+            richTextSelectableLabel.RegisterCallback<DetachFromPanelEvent>(OnLinkEventSubscriberDetachedFromPanel);
+            richTextSelectableLabel.RegisterCallback<AttachToPanelEvent>(OnLinkEventSubscriberAttachedToPanel);
             var usedSelectableLabel = options.HasFlag(SelectedItemDynamicElementOptions.EnableRichText) ? richTextSelectableLabel : simpleTextSelectableLabel;
             if (options.HasFlag(SelectedItemDynamicElementOptions.SelectableLabel))
             {
@@ -693,6 +811,7 @@ namespace Unity.MemoryProfiler.Editor.UI
 
             if (!string.IsNullOrEmpty(tooltip))
                 groupedItem.tooltip = tooltip;
+            return new DynamicReplacableElement(groupedItem, groupName);
         }
 
         static ReadOnlySpan<Char> ParseOutLinkParameter(ReadOnlySpan<char> link, string parameterPrefeix)
@@ -717,9 +836,13 @@ namespace Unity.MemoryProfiler.Editor.UI
             switch (evt.button)
             {
                 case 0:
-                    if (!InternalEditorUtility.TryOpenErrorFileFromConsole(path, lineNumber))
+                    // OpenFileAtLineExternal is the general-purpose "open at exact line" call and is
+                    // correct for the arbitrary absolute paths (C#, C++) that appear in native callstacks.
+                    // TryOpenErrorFileFromConsole may open the file at a wrong line when used with external paths,
+                    // so it is only tried as a fallback if OpenFileAtLineExternal reports failure.
+                    if (!InternalEditorUtility.OpenFileAtLineExternal(path, lineNumber))
                     {
-                        if (!InternalEditorUtility.OpenFileAtLineExternal(path, lineNumber))
+                        if (!InternalEditorUtility.TryOpenErrorFileFromConsole(path, lineNumber))
                         {
                             const string k_linkUrlPrefix = "file://";
                             Application.OpenURL(k_linkUrlPrefix + path);
@@ -748,10 +871,34 @@ namespace Unity.MemoryProfiler.Editor.UI
 
         void OnLabelLinkPointerOver(PointerOverLinkTagEvent evt)
         {
+            ((VisualElement)evt.target).AddToClassList(MemoryProfilerWindow.LinkCursorUssClass);
         }
 
         void OnLabelLinkPointerOut(PointerOutLinkTagEvent evt)
         {
+            ((VisualElement)evt.target).RemoveFromClassList(MemoryProfilerWindow.LinkCursorUssClass);
+        }
+
+        void OnLinkEventSubscriberAttachedToPanel(AttachToPanelEvent evt)
+        {
+            var richTextLabel = evt.target as VisualElement;
+            if (richTextLabel == null || richTextLabel is not (Label or TextField))
+                return;
+            richTextLabel.RegisterCallback<PointerOverLinkTagEvent>(OnLabelLinkPointerOver);
+            richTextLabel.RegisterCallback<PointerOutLinkTagEvent>(OnLabelLinkPointerOut);
+            richTextLabel.RegisterCallback<PointerDownLinkTagEvent>(OnDescriptionLabelLinkSelected);
+            richTextLabel.RegisterCallback<DetachFromPanelEvent>(OnLinkEventSubscriberDetachedFromPanel);
+        }
+
+        void OnLinkEventSubscriberDetachedFromPanel(DetachFromPanelEvent evt)
+        {
+            var richTextLabel = evt.target as VisualElement;
+            if (richTextLabel == null || richTextLabel is not (Label or TextField))
+                return;
+            richTextLabel.UnregisterCallback<PointerOverLinkTagEvent>(OnLabelLinkPointerOver);
+            richTextLabel.UnregisterCallback<PointerOutLinkTagEvent>(OnLabelLinkPointerOut);
+            richTextLabel.UnregisterCallback<PointerDownLinkTagEvent>(OnDescriptionLabelLinkSelected);
+            richTextLabel.UnregisterCallback<DetachFromPanelEvent>(OnLinkEventSubscriberDetachedFromPanel);
         }
 
         public void SetItemName(string name)
@@ -1013,6 +1160,7 @@ namespace Unity.MemoryProfiler.Editor.UI
                 item.Clear();
             }
             m_ActiveDetailsGroupsByGroupName.Clear();
+            m_PendingGroupPopulation.Clear();
 
             UIElementsHelper.SetVisibility(m_PreviewFoldoutHeader, false);
             if (m_PreviewImageResult.PreviewImageNeedsCleanup)

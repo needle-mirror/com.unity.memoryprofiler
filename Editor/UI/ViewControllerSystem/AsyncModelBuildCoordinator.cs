@@ -201,20 +201,20 @@ namespace Unity.MemoryProfiler.Editor.UI
             m_BuildModelCTS = null;
             m_BuildModelSortingCTS = null;
 
-            DisposeTaskAsync(m_LastBuildModelTask).Wait();
+            AsyncTaskHelper.DisposeTaskAsync(m_LastBuildModelTask).Wait();
 
             // The sort task is a background-thread continuation of the build task (TaskScheduler.Default).
             // It can still be running model.Sort() after the build completed, so wait for it as well.
             if (m_LastSortTask != m_LastBuildModelTask)
-                DisposeTaskAsync(m_LastSortTask).Wait();
+                AsyncTaskHelper.DisposeTaskAsync(m_LastSortTask).Wait();
 
             if (m_LastFinalizedModelTask != m_LastBuildModelTask && m_LastFinalizedModelTask != m_LastSortTask)
-                DisposeTaskAsync(m_LastFinalizedModelTask).Wait();
+                AsyncTaskHelper.DisposeTaskAsync(m_LastFinalizedModelTask).Wait();
 
             foreach (var canceledTask in m_CanceledTasks)
             {
                 if (!canceledTask.IsCompleted)
-                    DisposeTaskAsync(canceledTask).Wait();
+                    AsyncTaskHelper.DisposeTaskAsync(canceledTask).Wait();
             }
             // The waits above leave every canceled task completed, so this also releases the models any of them
             // produced after being superseded. Without it those models, and their native stores, would outlive
@@ -375,47 +375,6 @@ namespace Unity.MemoryProfiler.Editor.UI
 
             AsyncTaskHelper.DebugLogAsyncStep("Async Building - Finally                 " + modelTypeName);
             AsyncTaskHelper.DebugLogAsyncStep("Async Building - Done                 " + modelTypeName);
-        }
-
-        static async Task DisposeTaskAsync(Task task)
-        {
-            if (task != null)
-            {
-                try
-                {
-                    AsyncTaskHelper.DebugLogAsyncStep($"Async Building - DisposeTaskAsync  - task status: {task.Status}");
-
-                    if (task.Status > TaskStatus.WaitingForActivation)
-                        await task.ConfigureAwait(false);
-                    else
-                    {
-                        // The task is canceled so there is no risk of it triggering a crash,
-                        // but littering zombie tasks around isn't ideal...
-#if DEBUG_VALIDATION
-                        Debug.LogWarning("Zombie Task detected.");
-#endif
-                    }
-                }
-                catch (OperationCanceledException)
-                {
-                    // Meh, expected. Ignore.
-                    AsyncTaskHelper.DebugLogAsyncStep("Async Building canceled - DisposeTaskAsync");
-                }
-                catch (Exception)
-                {
-                    // The build pipeline already surfaced and logged this exception when it first awaited the
-                    // task (see BuildModelAsync's catch, which also routes it to the view's error label).
-                    // Awaiting it again here only observes the now-faulted task so it can't resurface as an
-                    // unobserved task exception — it must NOT be logged a second time.
-                    AsyncTaskHelper.DebugLogAsyncStep("Async Building - DisposeTaskAsync observed an already-logged faulted task");
-                }
-                finally
-                {
-                    if (task.IsFaulted)
-                        task.Dispose();
-                }
-            }
-            await Task.CompletedTask;
         }
     }
 }

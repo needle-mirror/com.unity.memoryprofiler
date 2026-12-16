@@ -38,5 +38,51 @@ namespace Unity.MemoryProfiler.Editor.UI
                     $"Expected task to complete synchronously, but it is in state '{task.Status}'. " +
                     "If the underlying method was made async, callers must be updated to await it.");
         }
+
+        /// <summary>
+        /// Waits for a background task to finish (or observes that it already has), swallowing cancellation
+        /// and any exception the task already surfaced elsewhere, so that Dispose paths can synchronously
+        /// block on outstanding work without risking an unobserved task exception or a rethrow.
+        /// </summary>
+        public static async Task DisposeTaskAsync(Task task)
+        {
+            if (task != null)
+            {
+                try
+                {
+                    DebugLogAsyncStep($"Async Building - DisposeTaskAsync  - task status: {task.Status}");
+
+                    if (task.Status > TaskStatus.WaitingForActivation)
+                        await task.ConfigureAwait(false);
+                    else
+                    {
+                        // The task is canceled so there is no risk of it triggering a crash,
+                        // but littering zombie tasks around isn't ideal...
+#if DEBUG_VALIDATION
+                        UnityEngine.Debug.LogWarning("Zombie Task detected.");
+#endif
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    // Meh, expected. Ignore.
+                    DebugLogAsyncStep("Async Building canceled - DisposeTaskAsync");
+                }
+                catch (Exception)
+                {
+                    // The build pipeline already surfaced and logged this exception when it first awaited the
+                    // task (see BuildModelAsync's catch, which also routes it to the view's error label).
+                    // Awaiting it again here only observes the now-faulted task so it can't resurface as an
+                    // unobserved task exception — it must NOT be logged a second time.
+                    DebugLogAsyncStep("Async Building - DisposeTaskAsync observed an already-logged faulted task");
+                }
+                finally
+                {
+                    if (task.IsFaulted)
+                        task.Dispose();
+                }
+            }
+            await Task.CompletedTask;
+        }
     }
 }

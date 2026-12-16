@@ -213,7 +213,7 @@
     background-color: rgb(100, 165, 172);
 }
 
-.memory-category-color__free-in-active-heap-section
+.memory-category-color__empty-heap-space
 {
     background-color: rgb(82, 205, 242);
 }

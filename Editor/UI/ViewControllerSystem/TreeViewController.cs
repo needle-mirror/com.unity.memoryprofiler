@@ -145,6 +145,8 @@ namespace Unity.MemoryProfiler.Editor.UI
         int m_NotifiedSelectionId = -1;
         TModel m_NotifiedSelectionModel;
 
+        bool m_SelectionWasExpandedBeforeRootUpdate;
+
         public TreeViewController(string idOfDefaultColumnWithPercentageBasedWidth)
         {
             m_IDOfDefaultColumnWithPercentageBasedWidth = idOfDefaultColumnWithPercentageBasedWidth;
@@ -434,6 +436,9 @@ namespace Unity.MemoryProfiler.Editor.UI
 
         protected void RefreshTreeViewRoots()
         {
+            if (m_TreeView.selectedIndex != -1)
+                m_SelectionWasExpandedBeforeRootUpdate = m_TreeView.IsExpanded(m_TreeView.GetIdForIndex(m_TreeView.selectedIndex));
+
             m_RefreshingTreeViewRoots = true;
             try
             {
@@ -569,6 +574,8 @@ namespace Unity.MemoryProfiler.Editor.UI
             m_TreeView.SetSelectionById(idToSelect);
             foreach (var idInPath in idPath)
             {
+                if (idInPath == idToSelect && !m_SelectionWasExpandedBeforeRootUpdate)
+                    break;
                 m_TreeView.ExpandItem(idInPath);
             }
             TableRevealHelper.FrameTreeViewItem(m_TreeView, idToSelect);

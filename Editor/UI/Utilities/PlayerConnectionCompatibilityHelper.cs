@@ -21,9 +21,9 @@ namespace Unity.MemoryProfiler.Editor
         static bool s_Use3ParamsGetToolbarContentCall = true;
         const string k_ConnectionTreeWindowTypeName = "UnityEditor.Networking.PlayerConnection.ConnectionTreeViewWindow";
         const string k_ConnectionUIHelperTypeName = "UnityEditor.Networking.PlayerConnection.ConnectionUIHelper";
-        static object[] s_1Params = new object[1];
-        static object[] s_2Params = new object[2];
-        static object[] s_3Params = new object[3];
+        static readonly object[] s_1Params = new object[1];
+        static readonly object[] s_2Params = new object[2];
+        static readonly object[] s_3Params = new object[3];
         const string k_InternalInterfaceName = "UnityEditor.Networking.PlayerConnection.IConnectionStateInternal";
         static GUIStyle m_ToolbarDropDown;
         public static bool Initialized => m_ToolbarDropDown != null;

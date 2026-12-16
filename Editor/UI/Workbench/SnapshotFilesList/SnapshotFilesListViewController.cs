@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Unity.MemoryProfiler.Editor.UI;
 using UnityEditor;
+using UnityEngine;
 using UnityEngine.UIElements;
 using TreeView = UnityEngine.UIElements.TreeView;
 
@@ -42,6 +43,10 @@ namespace Unity.MemoryProfiler.Editor
         TreeView m_SnapshotsCollection;
         VisualElement m_NoSnapshotsMessage;
         Dictionary<int, SnapshotFileItemViewController> m_TreeViewControllers;
+
+        internal TreeView SnapshotsCollectionForTesting => m_SnapshotsCollection;
+        internal bool HasPendingTreeRefreshForTesting => m_PendingTreeRefreshes > 0;
+        int m_PendingTreeRefreshes;
 
         public SnapshotFilesListViewController(SnapshotDataService snapshotDataService, ScreenshotsManager screenshotsManager)
         {
@@ -92,7 +97,7 @@ namespace Unity.MemoryProfiler.Editor
             // Selection is not handled via the Tree View.
             // If a selection was made via the Tree View controls, e.g. by starting a click on a snapshot and ending it outside of it, clear it.
             // Without this, users could end up with a blue selection highlight on a snapshot that wasn't opened.
-            m_SnapshotsCollection.selectedIndicesChanged += (a) => m_SnapshotsCollection.ClearSelection();
+            m_SnapshotsCollection.selectedIndicesChanged += OnSelectedIndicesChanged;
             m_SnapshotsCollection.viewDataKey = k_TreePersistencyKey;
             m_NoSnapshotsMessage = view.Q(k_UxmlNoSnapshotsHint);
         }
@@ -193,6 +198,7 @@ namespace Unity.MemoryProfiler.Editor
                 m_TreeViewControllers.Remove(itemToClear);
 
             // Add a delayed execution here to avoid Windows scrolling to the wrong place: PROFB-333
+            m_PendingTreeRefreshes++;
             m_SnapshotsCollection.schedule.Execute(() =>
             {
                 m_SnapshotsCollection.SetRootItems(tree);
@@ -208,20 +214,73 @@ namespace Unity.MemoryProfiler.Editor
                         {
                             m_SnapshotsCollection.ExpandItem(id);
                         }
+                        m_PendingTreeRefreshes--;
                     });
                 }
+                else
+                    m_PendingTreeRefreshes--;
             });
 
         }
 
+        void OnSelectedIndicesChanged(IEnumerable<int> indices)
+        {
+            m_SnapshotsCollection.ClearSelection();
+        }
+
+        void OnTreeItemPointerDown(PointerDownEvent evt)
+        {
+            if (evt.button == 0 && evt.currentTarget is VisualElement { userData: int })
+                evt.StopPropagation();
+        }
+
+        void OnTreeItemClick(ClickEvent evt)
+        {
+            if (!(evt.currentTarget is VisualElement element) || !(element.userData is int sessionItemId))
+                return;
+
+            evt.StopPropagation();
+            if (m_SnapshotsCollection.IsExpanded(sessionItemId))
+                m_SnapshotsCollection.CollapseItem(sessionItemId);
+            else
+                m_SnapshotsCollection.ExpandItem(sessionItemId);
+
+            RestoreRowHover(element, evt.position);
+        }
+
+        // Expanding or collapsing clears the hover state of the row under a still cursor without any pointer leave event.
+        static void RestoreRowHover(VisualElement element, Vector3 pointerPosition)
+        {
+            var row = element;
+            while (row != null && !row.ClassListContains(BaseVerticalCollectionView.itemUssClassName))
+                row = row.parent;
+            if (row == null)
+                return;
+
+            row.schedule.Execute(() =>
+            {
+                if (!row.worldBound.Contains(pointerPosition))
+                    return;
+                using (var enter = PointerEnterEvent.GetPooled(new Event { type = EventType.MouseMove, mousePosition = pointerPosition }))
+                {
+                    enter.target = row;
+                    row.SendEvent(enter);
+                }
+            }).ExecuteLater(0);
+        }
+
         VisualElement MakeTreeItem()
         {
-            return ViewControllerUtility.LoadVisualTreeFromUxml(k_UxmlTreeItemGuid);
+            var item = ViewControllerUtility.LoadVisualTreeFromUxml(k_UxmlTreeItemGuid);
+            item.RegisterCallback<PointerDownEvent>(OnTreeItemPointerDown);
+            item.RegisterCallback<ClickEvent>(OnTreeItemClick);
+            return item;
         }
 
         void BindTreeItem(VisualElement element, int index)
         {
             var itemData = m_SnapshotsCollection.GetItemDataForIndex<SnapshotItemData>(index);
+            element.userData = itemData.SessionGroup ? (object)m_SnapshotsCollection.GetIdForIndex(index) : null;
 
             var sessionCard = element.Q<Label>(k_UxmlTreeViewItemSession);
             var fileDataCard = element.Q(k_UxmlTreeViewItemSnapshot);
@@ -230,7 +289,19 @@ namespace Unity.MemoryProfiler.Editor
             if (!itemData.SessionGroup)
             {
                 var itemId = m_SnapshotsCollection.GetIdForIndex(index);
-                var viewController = new SnapshotFileItemViewController(itemData.FileData, m_SnapshotDataService, m_ScreenshotsManager);
+
+                // itemId is only unique within this tree build: it's derived from a session id plus a
+                // name hash with collision resolution by iteration order, so the same id can be handed
+                // to a different snapshot across rebuilds (e.g. same-basename snapshots in different
+                // sessions/subdirectories). Reuse the cached controller only if it still refers to the
+                // snapshot this id maps to now; otherwise dispose it and start fresh.
+                if (!m_TreeViewControllers.TryGetValue(itemId, out var viewController) || !viewController.Model.Equals(itemData.FileData))
+                {
+                    if (viewController != null && IsChild(viewController))
+                        RemoveChild(viewController);
+                    viewController?.Dispose();
+                    viewController = new SnapshotFileItemViewController(itemData.FileData, m_SnapshotDataService, m_ScreenshotsManager);
+                }
 
                 var loadedState = SnapshotLoadedState.None;
                 if (m_SnapshotDataService.CompareMode)

@@ -150,20 +150,15 @@
    Footer Toolbar Styles
    ======================================== */
 
-.comparison-view-base__footer-toolbar
+.comparison-view-base__footer-toolbar.table-view-base__footer-toolbar
 {
-    border-top-width: 1px;
-    height: 32px;
+    padding-right: 0;
+    overflow: visible;
 }
 
 .comparison-view-base__footer-toolbar Toggle
 {
-    padding: 0px 12px;
-}
-
-.comparison-view-base__footer-toolbar .unity-toggle__text
-{
-    padding-left: 4px;
+    padding-right: 12px;
 }
 
 .comparison-view-base__footer-toolbar .table-view-base__footer-toolbar__rebuild-options

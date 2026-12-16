@@ -78,6 +78,11 @@ namespace Unity.MemoryProfiler.Editor.UIContentData
         public static readonly string HeapWarningWindowOK = Tr("Take Snapshot");
         public static readonly string HeapWarningWindowCancel = Tr("Cancel");
 
+        public static readonly string CaptureEditorAfterTargetResetTitle = Tr("Capture target reset to Editor");
+        public static readonly string CaptureEditorAfterTargetResetMessage = Tr("The capture target was reset to the Editor since your last capture, for example because the connection to the Player was lost. Do you want to capture the Editor?");
+        public static readonly string CaptureEditorAfterTargetResetOK = Tr("Capture Editor");
+        public static readonly string CaptureEditorAfterTargetResetCancel = Tr("Cancel");
+
         public static readonly string[] MemorySnapshotImportWindowFileExtensions = new string[] { "MemorySnapshot", "snap", "Bitbucket MemorySnapshot", "memsnap,memsnap2,memsnap3" };
 
         public static readonly string InstanceIdPingingOnlyWorksInSameSessionMessage = Tr("Pinging objects only works for snapshots taken in the current editor session, as it relies on instance IDs. Current Editor Session ID:{0}, Snapshot Session ID: {1}");
@@ -509,6 +514,7 @@ namespace Unity.MemoryProfiler.Editor.UIContentData
         public static readonly string HideFlagsRowLabel = "HideFlags";
         public static readonly string NoneLabel = Tr("None");
         public static readonly string BugRowLabel = Tr("Bug!");
+        public static readonly string ManagedSizeMismatchMessage = Tr("Managed size mismatch: the object reports {0} but the root-size data reports {1}. This indicates a Memory Profiler processing bug. Please report it via the Window Menu Bar option 'Help > Report a Bug' and attach this snapshot.");
         public static readonly string EntityIdRowLabel = "Entity ID";
         public static readonly string InstanceIdRowLabel = "Instance ID";
         public static readonly string SelfReferencesRowLabel = Tr("Self References");
@@ -528,6 +534,9 @@ namespace Unity.MemoryProfiler.Editor.UIContentData
             "As a first step, search your entire project code for any instances of {0} " +
             "and every 'Instantiate()' or similar call that would create an instance of this type, " +
             "and make sure you set the '.name' property of the resulting object to something that will make it easier to understand what this object is being created for.");
+
+        public static readonly string PerMemLabelTooltipFormat = Tr("Portion of the native Memory allocated under the native Memory Label Identifier {0}.");
+        public static readonly string SizeTooltipFormat = Tr("Allocated: {0} ({1:N0} B)\nResident: {2} ({3:N0} B)");
 
         // Leaked Shell Object Status & Hint
         public static readonly string LeakedShellStatusFormat = Tr("{0} " + k_LeakedManagedShellName + " of {1}");
@@ -624,6 +633,7 @@ namespace Unity.MemoryProfiler.Editor.UIContentData
         public static readonly string OpenInvertedCallstacksTableButton = Tr("Open (Inverted) Callstacks Table for Root");
         public static readonly string CopyCallStackButtonFormat = Tr("Copy {0} Call Stack(s)");
         public static readonly string CopyFirstCallStacksButtonFormat = Tr("Copy First {0} Call Stack(s)");
+        public static readonly string CopySingleCallStackTooltip = Tr("Copy this Call Stack to the clipboard.");
         public static readonly string CopyAllCallStacksButton = Tr("Copy All Call Stacks");
         public static readonly string CopyAllCallStacksTooltipFormat = Tr("Copy All {0} Call Stacks to the clipboard.");
         public static readonly string CopyCallStacksTooltipFormat = Tr("Copy {0} Call Stack(s) to the clipboard.");
@@ -631,6 +641,16 @@ namespace Unity.MemoryProfiler.Editor.UIContentData
         public static readonly string CallStacksRowLabel = Tr("Call Stacks");
         public static readonly string FurtherCallStacksRowLabel = Tr("Further Call Stacks");
         public static readonly string AllocationsCountRowLabel = Tr("Allocations Count");
+        public static readonly string ProcessingCallStacksLabel = Tr("Processing call-stack info...");
+        public static readonly string SingleAllocationInRegionFormat = Tr("{1} allocation in {0} at {2}");
+        public static readonly string MultipleAllocationsInRegionFormat = Tr("{1} allocations in {0} with the first at {2}");
+        public static readonly string AdditionalAllocationAddressFormat = Tr("  Also at: {0}");
+        public static readonly string CallStackSummaryFormat = Tr("{0} • {1} allocation(s)");
+        public static readonly string CallStackTitleWithSummaryFormat = Tr("{0} • {1}");
+        public static readonly string CallStackMemoryLabelLineFormat = Tr("Memory Label: {0}");
+        public static readonly string ShowMoreCallStacksButtonFormat = Tr("Show all ({0})");
+        public static readonly string ShowAllocationAddressesInCallStacksToggle = Tr("Show All Allocation Addresses");
+        public static readonly string ShowAllocationAddressesInCallStacksTooltip = Tr("Show all individual allocation addresses per callstack & region, not just the first.");
         public static readonly string ClickableCallStacksToggle = Tr("Clickable Call Stacks");
         public static readonly string ClickableCallStacksTooltip = Tr("Call Stacks can either be clickable (leading to the source file) or selectable. Toggle this off if you want them to be selectable.");
         public static readonly string ShowAddressInCallStacksToggle = Tr("Show Address in Call Stacks");
@@ -712,15 +732,12 @@ namespace Unity.MemoryProfiler.Editor.UIContentData
         public static readonly string ManagedDomainDescriptionStaticFieldAddendumOneSnapshot = Tr("\n\n{0} of the VM memory are taken up by static field data.");
         public static readonly string ManagedDomainDescriptionStaticFieldAddendumDiff = Tr("\n\n{0} in snapshot A and {1} in snapshot B of the VM memory are taken up by static field data.");
         public static readonly string ManagedObjectsDescription = Tr("Memory used for Managed Objects, i.e. those that can be created and used from C# scripting code based on Types defined in C# scripting code. " +
-        "This number only includes objects that are still referenced or held otherwise alive. Managed objects that the Garbage Collector still has to collect could reside in the Empty Active / Fragmented Heap Space.");
-        public static readonly string EmptyActiveHeapDescription = Tr("This snapshot version does not yet contain a definitive report on which Managed Heap Section is the Active one. " +
-        "Therefore the Contiguous Managed Heap section at the highest virtual address value is assumed to be the highest one, which is likely to be correct. " +
-        "This bar shows the amount of unused memory in that section." +
-        "\n\nWhen allocating new managed memory for Managed Objects, the Active Heap Section is checked for empty space first, which is the fastest way to allocate it. " +
-        "If there is not enough Contiguous empty space in it, the Scripting VM needs to scan the Empty Block list and the remaining heap sections for space, which takes longer. " +
-        "If no fitting place is found for the Object, GC Collection is triggered. When using the Incremental GC, a new heap section is immediately allocated (expanding the heap) for the new Object, " +
-        "while the Garbage Collection happens asynchronously. When it is not used, a new section is only allocated if there is not enough space after the collection either." +
-        "\n\nThis Memory could also still be occupied by Objects that have been abandoned after the last GC.Alloc sweep and are waiting for collection in the next one.");
+        "This number only includes objects that are still referenced or held otherwise alive. Managed objects that the Garbage Collector still has to collect could reside in the Empty Heap Space.");
+        public static readonly string EmptyHeapSpaceDescription = Tr("Memory in the Managed Heap Sections that is not occupied by Managed Objects that are still referenced or held alive. " +
+        "This includes free space between and after Objects, and Objects that have been abandoned but are waiting for the next Garbage Collection." +
+        "\n\nWhen the Scripting VM allocates a new Managed Object, it first looks for a fitting free spot in the existing Managed Heap Sections. " +
+        "If there is none, it either triggers a Garbage Collection or expands the heap with a new Managed Heap Section, depending on the Garbage Collector in use and whether the Incremental GC is enabled. " +
+        "Free space that is split into many small gaps (fragmentation) can still force the heap to grow when a larger Object is allocated, even if the total amount of free space would be large enough.");
 
         /// <summary>Selection Details description for the Virtual Machine Memory group (Roots &amp; Impact and All Of Memory).</summary>
         public static readonly string VirtualMachineMemoryDescription = Tr(
@@ -1008,6 +1025,11 @@ namespace Unity.MemoryProfiler.Editor.UIContentData
             "\n\nYou can investigate which object holds specific allocator chunk by turning \"Show Memory Map view\" in Memory Profiler settings. " +
             "In Memory Map view you can see which objects resides in a specific allocator chunk.");
         public static readonly string GCHandleDescription = Tr(k_GCHandleDescription);
+
+        public static readonly string MemoryMapExcludedSizeCellTooltipFormat = Tr("Counted towards the snapshot total: {0}\nThis item's whole address range: {1}\n\nMemory outside the system memory regions (i.e. memory that was queried at a different moment during the capture than where this memory usage was reported) isn't counted. This is mostly memory that the Memory Profiler allocated for the capture itself or, under CoreCLR, memory that moved as part of taking the capture.");
+        public static readonly string MemoryMapExcludedFromTotalDescription = Tr("All or part of this item lies outside the system memory regions that were queried at different moment during the capture, so that memory isn't counted towards the snapshot total. " +
+            "This is mostly memory that the Memory Profiler allocated for the capture itself, or, under CoreCLR, memory that moved as part of taking the capture. " +
+            "Managed and graphics memory is still counted.");
     }
 
     internal static class DocumentationUrls

@@ -653,14 +653,14 @@ namespace Unity.MemoryProfiler.Editor
                 s_MemoryMapUsage.AddInteraction(MemoryMapUsage.FilterUsedCount);
         }
 
-        static ViewInteractionTracker<SummaryViewInteraction> s_SummaryViewInteractions = new(null);
-        static ViewInteractionTracker<ReferencePanelInteraction> s_ReferencePanelUsage = new(ObjectDetailsViewController.ReferencesLabelText);
-        static ViewInteractionTracker<SelectionDetailsViewInteraction> s_SelectionDetailsViewUsage = new(ObjectDetailsViewController.DetailsLabelText);
-        static ViewInteractionTracker<UnityObjectsViewUsage> s_UnityObjectsViewUsage = new(TextContent.UnityObjectsViewName);
-        static ViewInteractionTracker<UnityObjectsComparisonUsage> s_UnityObjectsComparisonUsage = new(TextContent.GetComparisonViewName(TextContent.UnityObjectsViewName));
-        static ViewInteractionTracker<AllTrackedMemoryUsage> s_AllTrackedMemoryUsage = new(TextContent.AllOfMemoryViewName);
-        static ViewInteractionTracker<AllTrackedMemoryComparisonUsage> s_AllTrackedMemoryComparisonUsage = new(TextContent.GetComparisonViewName(TextContent.AllOfMemoryViewName));
-        static ViewInteractionTracker<MemoryMapUsage> s_MemoryMapUsage = new(TextContent.MemoryMapViewName);
+        static readonly ViewInteractionTracker<SummaryViewInteraction> s_SummaryViewInteractions = new(null);
+        static readonly ViewInteractionTracker<ReferencePanelInteraction> s_ReferencePanelUsage = new(ObjectDetailsViewController.ReferencesLabelText);
+        static readonly ViewInteractionTracker<SelectionDetailsViewInteraction> s_SelectionDetailsViewUsage = new(ObjectDetailsViewController.DetailsLabelText);
+        static readonly ViewInteractionTracker<UnityObjectsViewUsage> s_UnityObjectsViewUsage = new(TextContent.UnityObjectsViewName);
+        static readonly ViewInteractionTracker<UnityObjectsComparisonUsage> s_UnityObjectsComparisonUsage = new(TextContent.GetComparisonViewName(TextContent.UnityObjectsViewName));
+        static readonly ViewInteractionTracker<AllTrackedMemoryUsage> s_AllTrackedMemoryUsage = new(TextContent.AllOfMemoryViewName);
+        static readonly ViewInteractionTracker<AllTrackedMemoryComparisonUsage> s_AllTrackedMemoryComparisonUsage = new(TextContent.GetComparisonViewName(TextContent.AllOfMemoryViewName));
+        static readonly ViewInteractionTracker<MemoryMapUsage> s_MemoryMapUsage = new(TextContent.MemoryMapViewName);
 
         static void FlushInteractionEvents()
         {

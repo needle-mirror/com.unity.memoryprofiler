@@ -2186,7 +2186,11 @@ namespace Unity.MemoryProfiler.Editor.Managed
             // if FieldFromITypeDescription differs from the type of the holding Type or Object, that's because the field is held by a value type
             var valueTypeFieldOwningITypeDescription = data.ReferenceOwner.Id switch
             {
-                SourceIndex.SourceId.ManagedType => data.ReferenceOwner.Index != data.TypeIndexOfTheTypeOwningTheField ? data.TypeIndexOfTheTypeOwningTheField : -1,
+                // For a struct's static field of its own type the types match, so also compare the static field with the actual (nested) field.
+                SourceIndex.SourceId.ManagedType => (data.ReferenceOwner.Index != data.TypeIndexOfTheTypeOwningTheField
+                    || (data.TypeIndexOfTheTypeOwningTheField >= 0 && data.FieldIndexOfTheActualField_WhichMayBeOnANestedValueType >= 0
+                        && data.FieldIndexOfTheFieldOnTheReferenceOwner != data.FieldIndexOfTheActualField_WhichMayBeOnANestedValueType))
+                    ? data.TypeIndexOfTheTypeOwningTheField : -1,
                 SourceIndex.SourceId.ManagedObject => objectList[data.ReferenceOwner.Index].ITypeDescription != data.TypeIndexOfTheTypeOwningTheField ? data.TypeIndexOfTheTypeOwningTheField : -1,
                 _ => -1
             };

@@ -36,7 +36,7 @@ namespace Unity.MemoryProfiler.Editor.UI
             float systemScale = EditorGUIUtility.pixelsPerPoint;
             if (autoScale && systemScale > 1f)
             {
-                var iconScale = Mathf.RoundToInt(systemScale);
+                var iconScale = Mathf.CeilToInt(systemScale);
                 var fileName = Path.GetFileNameWithoutExtension(iconPath);
                 var fileExtension = Path.GetExtension(iconPath);
                 var directoryName = Path.GetDirectoryName(iconPath);

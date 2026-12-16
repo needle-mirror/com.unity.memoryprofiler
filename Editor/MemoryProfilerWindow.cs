@@ -22,6 +22,8 @@ namespace Unity.MemoryProfiler.Editor
         internal SnapshotDataService SnapshotDataService => m_SnapshotDataService;
         internal MemoryProfilerViewController ProfilerViewController => m_ProfilerViewController;
 
+        internal const string LinkCursorUssClass = "link-cursor";
+
         [MenuItem("Window/Analysis/Memory Profiler", false, 4)]
         static void ShowWindow()
         {

@@ -32,8 +32,9 @@ namespace Unity.MemoryProfiler.Editor.UI
         Label m_OpenSnapshotTag;
         Label m_TotalLabelAllocatedInverted;
         TextField m_RenameField;
-        TextElement m_RenameFieldInputArea;
         Label m_WarningMessage;
+
+        InlineTextEditor m_RenameEditor;
 
         public SnapshotFileItemViewController(SnapshotFileModel model, SnapshotDataService snapshotDataService, ScreenshotsManager screenshotsManager) :
             base(model, screenshotsManager)
@@ -62,6 +63,7 @@ namespace Unity.MemoryProfiler.Editor.UI
             base.Dispose(disposing);
             if (disposing)
             {
+                m_RenameEditor?.Detach();
                 m_WarningMessage?.RemoveFromHierarchy();
                 m_SnapshotDataService.LoadedSnapshotsChanged -= RefreshLoadedState;
                 m_SnapshotDataService.CompareModeChanged -= RefreshLoadedState;
@@ -89,11 +91,19 @@ namespace Unity.MemoryProfiler.Editor.UI
             m_Name = view.Q<Label>(k_UxmlNameLabel);
             m_OpenSnapshotTag = view.Q<Label>(k_UxmlOpenSnapshotTag);
             m_RenameField = view.Q<TextField>(k_UxmlRenameField);
-            m_RenameFieldInputArea = m_RenameField.Q<TextElement>();
+            m_RenameField.SetValueWithoutNotify(Model.Name);
             m_TotalLabelAllocatedInverted = view.Q<Label>(k_UxmlTotalAllocatedInvertedLabel);
 
             m_WarningMessage = new Label();
             m_WarningMessage.AddToClassList(k_UxmlRenameFieldWarningMsg);
+
+            m_RenameEditor = new InlineTextEditor(
+                m_RenameField,
+                m_Name,
+                readValue: () => Model.Name,
+                commit: TryRename,
+                validate: ValidateInput,
+                closed: HideRenameWarning);
         }
 
         protected override void RefreshView()
@@ -113,52 +123,6 @@ namespace Unity.MemoryProfiler.Editor.UI
             });
 
             m_Name.AddManipulator(new Clickable(RenameCapture));
-
-            m_RenameField.isDelayed = true;
-            m_RenameField.SetValueWithoutNotify(Model.Name);
-            m_RenameField.RegisterCallback<KeyDownEvent>((evt) =>
-            {
-                if ((evt.keyCode == KeyCode.Return) || (evt.keyCode == KeyCode.KeypadEnter) ||
-                (evt.character == '\n') || (evt.character == '\r') || (evt.character == 0x10))
-                {
-                    if (!ValidateInput(m_RenameField.text))
-                    {
-                        // Don't allow input field to finish editing
-                        // if input value is invalid
-                        evt.StopImmediatePropagation();
-#if UNITY_6000_0_OR_NEWER
-                        m_RenameField.focusController.IgnoreEvent(evt);
-#else
-                        evt.PreventDefault();
-#endif
-                    }
-                }
-                else if (evt.keyCode == KeyCode.Escape)
-                {
-                    ResetRenameState();
-                    evt.StopImmediatePropagation();
-                }
-            }, TrickleDown.TrickleDown);
-            m_RenameField.RegisterCallback<KeyUpEvent>((evt) =>
-            {
-                // We validate it separately, overwise m_RenameField.text
-                // will have value before key input is applied
-                ValidateInput(m_RenameField.text);
-            });
-            m_RenameField.RegisterCallback<MouseUpEvent>((evt) =>
-            {
-                // Block mouse events, so that it doesn't cause open when
-                // we edit input field and click on it
-                evt.StopImmediatePropagation();
-            });
-            m_RenameField.RegisterCallback<FocusOutEvent>((evt) =>
-            {
-                // We don't validate here, as otherwise we can end up
-                // in sitation of invalid input and lost focus, which
-                // is hard to exit (you'll need to focus and press `esc`)
-                TryRename(m_RenameField.text);
-                ResetRenameState();
-            });
 
             if (Model.MemoryInformationAvailable && Model.TotalResidentMemory > 0)
             {
@@ -297,9 +261,41 @@ namespace Unity.MemoryProfiler.Editor.UI
                     return;
             }
 
-            UIElementsHelper.SwitchVisibility(m_RenameField, m_Name, true);
-            m_RenameField.SetValueWithoutNotify(m_Name.text);
-            FocusRenameField();
+            OpenRenameEditor();
+        }
+
+        void OpenRenameEditor()
+        {
+            if (!TryRunWhenAttached(OpenRenameEditor))
+                return;
+
+            // We need this because dialogs don't restore
+            // EditorWindow focus, if it's a detached window
+            EditorWindow.FocusWindowIfItsOpen<MemoryProfilerWindow>();
+
+            m_RenameEditor.Open();
+        }
+
+        // Returns true if the view is attached and the caller may proceed now. If it is currently
+        // detached (e.g. recycled out by the list's virtualization while a dialog or menu was open),
+        // schedules the action to run once it re-attaches and returns false.
+        bool TryRunWhenAttached(Action action)
+        {
+            if (View.panel != null)
+                return true;
+
+#if UNITY_6000_0_OR_NEWER
+            View.RegisterCallbackOnce<AttachToPanelEvent>(_ => action());
+#else
+            EventCallback<AttachToPanelEvent> onAttached = null;
+            onAttached = _ =>
+            {
+                View.UnregisterCallback(onAttached);
+                action();
+            };
+            View.RegisterCallback(onAttached);
+#endif
+            return false;
         }
 
         void DeleteCapture()
@@ -355,22 +351,6 @@ namespace Unity.MemoryProfiler.Editor.UI
                 return;
 
             m_SnapshotDataService.Rename(Model.FullPath, newSnapshotName);
-        }
-
-        void FocusRenameField()
-        {
-            // We need this because dialogs don't restore
-            // EditorWindow focus, if it's a detached window
-            EditorWindow.FocusWindowIfItsOpen<MemoryProfilerWindow>();
-
-            //// Delay field re-focus so that EditorWindow has time to get focus
-            DelayedAction(() => m_RenameFieldInputArea.Focus());
-        }
-
-        void ResetRenameState()
-        {
-            UIElementsHelper.SwitchVisibility(m_RenameField, m_Name, false);
-            HideRenameWarning();
         }
 
         void DelayedAction(Action action, int framesDelay = 2)

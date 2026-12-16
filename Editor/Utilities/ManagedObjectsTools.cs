@@ -14,7 +14,7 @@ namespace Unity.MemoryProfiler.Editor
     {
         // This marker is used in performance tests. Adjust the Performance tests if you change the marker or its usage.
         public const string ProduceManagedObjectNameMarkerName = "ManagedObjectTools.ProduceManagedObjectName";
-        static ProfilerMarker s_ProduceManagedObjectName = new ProfilerMarker(ProduceManagedObjectNameMarkerName);
+        static readonly ProfilerMarker s_ProduceManagedObjectName = new ProfilerMarker(ProduceManagedObjectNameMarkerName);
 
         static readonly string k_PointerFormatString = $"{DetailFormatter.PointerFormatString} {{1}}";
 

@@ -35,6 +35,7 @@ namespace Unity.MemoryProfiler.Editor
     {
         public const string InvalidItemName = "<No Name>";
         public const string UnrootedItemName = "Unrooted";
+        public const string NoCallstackMemlabelName = "No Callstack Reported";
         public const string UnknownMemlabelName = "Unknown MemLabel";
         public const string RootName = "Root";
 
@@ -809,6 +810,7 @@ namespace Unity.MemoryProfiler.Editor
             {
                 None,
                 UnrootedAllocation,
+                NoCallstackMemLabel,
                 UnknownMemLabel,
                 Root,
             }
@@ -845,6 +847,8 @@ namespace Unity.MemoryProfiler.Editor
                         {
                             case SpecialNoneCase.UnrootedAllocation:
                                 return UnrootedItemName;
+                            case SpecialNoneCase.NoCallstackMemLabel:
+                                return NoCallstackMemlabelName;
                             case SpecialNoneCase.UnknownMemLabel:
                                 return UnknownMemlabelName;
                             case SpecialNoneCase.Root:
@@ -907,7 +911,7 @@ namespace Unity.MemoryProfiler.Editor
                             return new SourceIndex(SourceId.NativeObject, nativeObjectIndex).GetName(snapshot);
                         return $"GCHandle index: {Index}";
                     case SourceId.MemoryLabel:
-                        return Index >= NativeMemoryLabelEntriesCache.InvalidMemLabelIndex ? snapshot.NativeMemoryLabels.MemoryLabelName[Index] : UnknownMemlabelName;
+                        return snapshot.NativeMemoryLabels.MemoryLabelName[Index];
                     case SourceId.Scene:
                         return $"{snapshot.SceneRoots.Name[Index]}.scene";
                     case SourceId.Prefab:

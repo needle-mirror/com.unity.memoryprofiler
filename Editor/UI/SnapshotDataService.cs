@@ -42,7 +42,7 @@ namespace Unity.MemoryProfiler.Editor
     {
         const int k_MaxFilenameLengthBytes = 255; // Limit on Mac/Linux
 
-        static ProfilerMarker s_ProcessSnapshotMarker = new ProfilerMarker("Post Process and Crawl snapshot");
+        static readonly ProfilerMarker s_ProcessSnapshotMarker = new ProfilerMarker("Post Process and Crawl snapshot");
 
         bool m_CompareMode;
         CachedSnapshot m_BaseSnapshot;
@@ -572,12 +572,19 @@ namespace Unity.MemoryProfiler.Editor
             return snapshotFileListModel;
         }
 
-        static IEnumerable<string> GetSnapshotFiles(DirectoryInfo directory)
+        internal static IEnumerable<string> GetSnapshotFiles(DirectoryInfo directory)
         {
+            FileInfo[] filesEnum;
             try
             {
                 if (!directory.Exists)
                     yield break;
+                filesEnum = directory.GetFiles('*' + FileExtensionContent.SnapshotFileExtension, SearchOption.AllDirectories);
+            }
+            catch (DirectoryNotFoundException)
+            {
+                // The folder can be removed between the existence check and the enumeration.
+                yield break;
             }
             catch (Exception e)
             {
@@ -585,7 +592,6 @@ namespace Unity.MemoryProfiler.Editor
                 yield break;
             }
 
-            var filesEnum = directory.GetFiles('*' + FileExtensionContent.SnapshotFileExtension, SearchOption.AllDirectories);
             foreach (var file in filesEnum)
                 yield return file.FullName;
         }

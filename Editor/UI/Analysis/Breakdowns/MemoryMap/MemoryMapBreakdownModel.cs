@@ -38,14 +38,17 @@ namespace Unity.MemoryProfiler.Editor.UI
         // The data associated with each item in the tree.
         public readonly struct ItemData : IPrivateComparableItemData, IHasSourceIndex
         {
-            public ItemData(string name, ulong address, MemorySize size, string itemType, CachedSnapshot.SourceIndex source, ContentKinds contentKinds)
+            const int k_ContentKindsShift = 56;
+            const ulong k_ExcludedSizeMask = (1UL << k_ContentKindsShift) - 1;
+
+            public ItemData(string name, ulong address, MemorySize size, string itemType, CachedSnapshot.SourceIndex source, ContentKinds contentKinds, ulong excludedSize = 0)
             {
                 Name = name;
                 Address = address;
                 TotalSize = size;
                 ItemType = itemType;
                 Source = source;
-                ContentKinds = contentKinds;
+                m_ContentKindsAndExcludedSize = ((ulong)contentKinds << k_ContentKindsShift) | (excludedSize & k_ExcludedSizeMask);
             }
 
             // The name of the element.
@@ -54,15 +57,26 @@ namespace Unity.MemoryProfiler.Editor.UI
             // The memory address of the element.
             public ulong Address { get; }
 
-            // The size of this item.
+            // The size of this item that counts towards the snapshot total.
             public MemorySize TotalSize { get; }
+
+            // The part of this item's address range that doesn't count towards the snapshot total.
+            public ulong ExcludedSize => m_ContentKindsAndExcludedSize & k_ExcludedSizeMask;
+
+            public bool IsExcludedFromTotal => ExcludedSize > 0;
+
+            // The size of this item's whole address range.
+            public ulong SpanSize => TotalSize.Committed + ExcludedSize;
 
             public string ItemType { get; }
 
             // The index into the CachedSnapshot's data, to retrieve relevant item from CachedSnapshot.
             public CachedSnapshot.SourceIndex Source { get; }
 
-            public ContentKinds ContentKinds { get; }
+            public ContentKinds ContentKinds => (ContentKinds)(m_ContentKindsAndExcludedSize >> k_ContentKindsShift);
+
+            // Packed so the struct doesn't grow: every tree node is held in one Dictionary by the TreeView, whose entry array has a size cap.
+            readonly ulong m_ContentKindsAndExcludedSize;
         }
     }
 }

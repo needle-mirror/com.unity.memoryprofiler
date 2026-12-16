@@ -29,7 +29,7 @@
                 </engine:SortColumnDescriptions>
             </engine:MultiColumnTreeView>
             <Unity.MemoryProfiler.Editor.UI:PaginationControl name="roots-and-impact-table-view__pager" class="roots-and-impact-table-view__pager"/>
-            <editor:Toolbar name="roots-and-impact-table-view__toolbar">
+            <editor:Toolbar name="roots-and-impact-table-view__toolbar" class="table-view-base__footer-toolbar">
                 <engine:VisualElement class="table-view-base__footer-toolbar__group table-view-base__footer-toolbar__rebuild-options">
                     <engine:Toggle name="roots-and-impact-table-view__toolbar__flatten-toggle"/>
                     <engine:Toggle name="roots-and-impact-table-view__toolbar__exclusive-toggle"/>

@@ -733,9 +733,10 @@ namespace Unity.MemoryProfiler.Editor
                     if (!FieldMatchesOptions(iField, fieldDescriptions, fieldFindOptions))
                         continue;
 
-                    if (fieldDescriptions.TypeIndex[iField] == typeIndex && isValueType)
+                    if (fieldFindOptions == FieldFindOptions.OnlyInstance && fieldDescriptions.TypeIndex[iField] == typeIndex && isValueType)
                     {
                         // this happens in primitive types like System.Single, which is a weird type that has a field of its own type.
+                        // Static fields of a struct's own type are legal and must be kept, or the objects they reference are never crawled.
                         continue;
                     }
 

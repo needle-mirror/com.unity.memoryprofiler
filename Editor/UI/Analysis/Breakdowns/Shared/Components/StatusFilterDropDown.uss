@@ -84,6 +84,12 @@
     max-width: 16px;
 }
 
+.status-filter-dropdown__group-node__foldout > .unity-foldout__toggle
+{
+    margin-left: 0;
+    margin-right: 0;
+}
+
 /* Hide the foldout's own label text (we use the toggle's label instead). */
 .status-filter-dropdown__group-node__foldout > .unity-toggle__input
 {

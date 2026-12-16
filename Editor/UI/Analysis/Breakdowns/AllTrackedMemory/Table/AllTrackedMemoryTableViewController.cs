@@ -75,6 +75,12 @@ namespace Unity.MemoryProfiler.Editor.UI
         int? m_SelectAfterLoadItemId;
         const int k_DefaultColumnWidth = 120;
         const int k_SizeBarColumnWidth = 180;
+        /// <summary>
+        /// When set, the next RefreshView call will restore selection even if the model reports new tree view IDs
+        /// (which happens when AllocationRootsToSplit adds child allocation nodes — the parent root reference node
+        /// is still findable by name path, so RestoreSelection() can succeed).
+        /// </summary>
+        bool m_RestoreSelectionAfterAllocationRootsChange;
 
         public AllTrackedMemoryTableViewController(
             CachedSnapshot snapshot,
@@ -184,10 +190,17 @@ namespace Unity.MemoryProfiler.Editor.UI
         void OnAllocationRootsToSplitChanged(string[] allocationRootsToSplit)
         {
             if (IsViewLoaded)
+            {
+                // The rebuild introduces new tree-view IDs for the child allocation nodes, which would
+                // cause the base class to skip RestoreSelection(). Set the flag so RefreshView() overrides
+                // that and restores the selection anyway — the parent root-reference node is still present
+                // under the same name path, so RestoreSelection() can find it.
+                m_RestoreSelectionAfterAllocationRootsChange = true;
                 // OnAllocationRootsToSplitChanged is a listener to UI input and therefore doesn't expect an awaitable task.
                 // No caller or following code expects any part of the async build to be done.
                 // Therefore: Fire-and-forget with proper error handling.
                 FireAndForgetBuildModelAsync(false);
+            }
         }
 
         public bool TrySelectCategory(IAnalysisViewSelectable.Category category)
@@ -336,6 +349,11 @@ namespace Unity.MemoryProfiler.Editor.UI
 
         protected override void RefreshView(bool restoreSelection = true)
         {
+            if (m_RestoreSelectionAfterAllocationRootsChange)
+            {
+                m_RestoreSelectionAfterAllocationRootsChange = false;
+                restoreSelection = true;
+            }
             base.RefreshView(restoreSelection);
 
             if (m_SelectAfterLoadItemId.HasValue)

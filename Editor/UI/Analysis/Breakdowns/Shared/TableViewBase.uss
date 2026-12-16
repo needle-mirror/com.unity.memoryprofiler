@@ -226,6 +226,33 @@
     text-overflow: ellipsis;
 }
 
+/* Dual size cell: the relevant value (primary, normally styled) followed by the row's own
+   value (secondary), struck through via rich text and dimmed here. The primary never
+   shrinks, so squishing the column truncates the secondary first, keeping the relevant value. */
+.dual-size-cell
+{
+    flex-direction: row;
+    align-items: center;
+    flex-grow: 1;
+    overflow: hidden;
+    padding-left: 6px;
+    padding-right: 1px;
+}
+
+.dual-size-cell__primary
+{
+    flex-shrink: 0;
+}
+
+.dual-size-cell__secondary
+{
+    flex-shrink: 1;
+    margin-left: 4px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: rgba(136, 136, 136, 1);
+}
+
 /* Page-flipping control (PaginationControl) for flattened, paginated table views. Class names are view-neutral
    so any breakdown can host the control; each view hides its own pager element until the controller shows it. */
 .memory-profiler-pager
@@ -314,6 +341,10 @@
 .table-view-base__footer-toolbar Toggle
 {
     padding-left: 12px;
+    align-self: center;
+    margin-top: 0;
+    margin-bottom: 0;
+    min-height: 16px;
 }
 
 .table-view-base__footer-toolbar Toggle .unity-toggle__text

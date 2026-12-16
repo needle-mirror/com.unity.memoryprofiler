@@ -20,7 +20,8 @@
 
 #memory-profiler-snapshots__card__session-label
 {
-    color: #868686;
+    height: 16px;
+    -unity-text-align: middle-left;
 }
 
 #memory-profiler-snapshots__no-snapshots-message

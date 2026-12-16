@@ -50,7 +50,8 @@ namespace Unity.MemoryProfiler.Editor.UI
             MemoryMapTableViewController viewController,
             MemoryMapBreakdownModel.ItemData itemData)
         {
-            ViewController detailsView = BreakdownDetailsViewControllerFactory.Create(Snapshot, itemId, itemData.Name, 0, itemData.Source, BreakdownTableId.MemoryMap, this, TabController);
+            var additionalDescription = itemData.IsExcludedFromTotal ? UIContentData.TextContent.MemoryMapExcludedFromTotalDescription : null;
+            ViewController detailsView = BreakdownDetailsViewControllerFactory.Create(Snapshot, itemId, itemData.Name, 0, itemData.Source, BreakdownTableId.MemoryMap, this, TabController, additionalDescription);
             SelectionDetails.SetSelection(detailsView);
         }
 

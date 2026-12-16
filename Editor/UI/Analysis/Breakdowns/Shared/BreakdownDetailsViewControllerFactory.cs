@@ -6,8 +6,11 @@ namespace Unity.MemoryProfiler.Editor.UI
     internal static class BreakdownDetailsViewControllerFactory
     {
         public static ViewController Create(CachedSnapshot snapshot, int itemId, string name, int childCount, CachedSnapshot.SourceIndex source, BreakdownTableId table,
-            ITableItemLocator currentTableLocator = null, AnalysisTabBarController tabController = null)
+            ITableItemLocator currentTableLocator = null, AnalysisTabBarController tabController = null, string additionalDescription = null)
         {
+            string WithAdditionalDescription(string description) =>
+                string.IsNullOrEmpty(additionalDescription) ? description : $"{description}\n\n{additionalDescription}";
+
             if (IAnalysisViewSelectable.IsPredefinedCategory(itemId))
             {
                 return (IAnalysisViewSelectable.Category)itemId switch
@@ -51,14 +54,14 @@ namespace Unity.MemoryProfiler.Editor.UI
 
             return source.Id switch
             {
-                CachedSnapshot.SourceIndex.SourceId.SystemMemoryRegion => new SimpleDetailsViewController(name, TextContent.SystemMemoryRegionDescription, string.Empty),
-                CachedSnapshot.SourceIndex.SourceId.ManagedHeapSection => new SimpleDetailsViewController(name, TextContent.ManagedMemoryHeapDescription, string.Empty),
-                CachedSnapshot.SourceIndex.SourceId.NativeMemoryRegion => new SimpleDetailsViewController(name, TextContent.NativeMemoryRegionDescription, string.Empty),
+                CachedSnapshot.SourceIndex.SourceId.SystemMemoryRegion => new SimpleDetailsViewController(name, WithAdditionalDescription(TextContent.SystemMemoryRegionDescription), string.Empty),
+                CachedSnapshot.SourceIndex.SourceId.ManagedHeapSection => new SimpleDetailsViewController(name, WithAdditionalDescription(TextContent.ManagedMemoryHeapDescription), string.Empty),
+                CachedSnapshot.SourceIndex.SourceId.NativeMemoryRegion => new SimpleDetailsViewController(name, WithAdditionalDescription(TextContent.NativeMemoryRegionDescription), string.Empty),
 
-                CachedSnapshot.SourceIndex.SourceId.NativeAllocation => new ObjectDetailsViewController(snapshot, source, table, currentTableLocator, tabController, name: name, description: TextContent.NativeAllocationDescription),
+                CachedSnapshot.SourceIndex.SourceId.NativeAllocation or
                 CachedSnapshot.SourceIndex.SourceId.NativeObject or
                 CachedSnapshot.SourceIndex.SourceId.ManagedObject or
-                CachedSnapshot.SourceIndex.SourceId.GfxResource => new ObjectDetailsViewController(snapshot, source, table, currentTableLocator, tabController, name: name),
+                CachedSnapshot.SourceIndex.SourceId.GfxResource => new ObjectDetailsViewController(snapshot, source, table, currentTableLocator, tabController, name: name, description: additionalDescription ?? string.Empty),
 
                 CachedSnapshot.SourceIndex.SourceId.NativeRootReference => new ObjectDetailsViewController(snapshot, source, table, currentTableLocator, tabController, childCount),
                 CachedSnapshot.SourceIndex.SourceId.NativeType or
@@ -75,7 +78,7 @@ namespace Unity.MemoryProfiler.Editor.UI
                 // to it instead of the generic untyped-group ("group of items") panel.
                 CachedSnapshot.SourceIndex.SourceId.Scene => new ObjectDetailsViewController(snapshot, source, table, currentTableLocator, tabController, name: name),
 
-                _ => new SimpleDetailsViewController(name, TextContent.NonTypedGroupDescription, string.Empty),
+                _ => new SimpleDetailsViewController(name, WithAdditionalDescription(TextContent.NonTypedGroupDescription), string.Empty),
             };
         }
     }

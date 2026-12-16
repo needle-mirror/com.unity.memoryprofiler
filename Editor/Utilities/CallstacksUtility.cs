@@ -257,7 +257,7 @@ namespace Unity.MemoryProfiler.Editor
                             {
                                 var siteId = snapshot.NativeAllocations.AllocationSiteId[itemIndex.Index];
                                 var memLabelSourceIndex = snapshot.NativeAllocationSites.GetMemLabel(siteId);
-                                memLabel = memLabelSourceIndex.Valid ? snapshot.NativeMemoryLabels.MemoryLabelName[memLabelSourceIndex.Index] : CachedSnapshot.UnknownMemlabelName;
+                                memLabel = memLabelSourceIndex.Valid ? snapshot.NativeMemoryLabels.MemoryLabelName[memLabelSourceIndex.Index] : memLabelSourceIndex.GetName(snapshot);
                             }
                             yield return new CallstackNodeWalker
                             {

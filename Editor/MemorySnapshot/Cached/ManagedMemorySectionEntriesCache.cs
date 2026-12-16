@@ -19,7 +19,6 @@ namespace Unity.MemoryProfiler.Editor
     {
         static readonly string k_VMSection = TextContent.Tr("Virtual Machine Memory Section");
         static readonly string k_GCSection = TextContent.Tr("Managed Heap Section");
-        static readonly string k_ActiveGCSection = TextContent.Tr("Active Managed Heap Section");
         static readonly string k_StackSection = TextContent.Tr("Managed Stack Section");
         static readonly string k_ManagedMemorySection = TextContent.Tr("Managed Memory Section (unclear if Heap or Virtual Machine memory, please update Unity)");
         static readonly string k_Gen0Section = TextContent.Tr("Managed Heap Section (Gen0)");
@@ -43,7 +42,6 @@ namespace Unity.MemoryProfiler.Editor
         {
             HeapSectionTypeNames.VMSection => k_VMSection,
             HeapSectionTypeNames.GCSection => k_GCSection,
-            HeapSectionTypeNames.ActiveGCSection => k_ActiveGCSection,
             HeapSectionTypeNames.StackSection => k_StackSection,
             HeapSectionTypeNames.ManagedMemorySection => k_ManagedMemorySection,
             HeapSectionTypeNames.Gen0Section => k_Gen0Section,
@@ -143,7 +141,6 @@ namespace Unity.MemoryProfiler.Editor
             {
                 VMSection,
                 GCSection,
-                ActiveGCSection,
                 StackSection,
                 ManagedMemorySection,
                 // The remaining values mirror HeapChunkType 1:1 (format v20+, heap sections only) for
@@ -162,18 +159,13 @@ namespace Unity.MemoryProfiler.Editor
             public readonly ulong VirtualMachineMemoryReserved;
             // if the snapshot format is missing the VM section bit, this number will include VM memory
             public readonly ulong ManagedHeapMemoryReserved;
-            public readonly ulong TotalActiveManagedHeapSectionReserved;
             public readonly ulong StackMemoryReserved;
-
-            public readonly long FirstAssumedActiveHeapSectionIndex;
-            public readonly long LastAssumedActiveHeapSectionIndex;
 
             public ManagedMemorySectionEntriesCache(ref IFileReader reader, bool HasGCHeapTypes, bool readStackMemory, ref SnapshotMetricsCollector metricsCollector)
             {
                 Count = reader.GetEntryCount(readStackMemory ? EntryType.ManagedStacks_StartAddress : EntryType.ManagedHeapSections_StartAddress);
                 m_MinAddress = m_MaxAddress = 0;
-                StackMemoryReserved = ManagedHeapMemoryReserved = VirtualMachineMemoryReserved = TotalActiveManagedHeapSectionReserved = 0;
-                LastAssumedActiveHeapSectionIndex = FirstAssumedActiveHeapSectionIndex = 0;
+                StackMemoryReserved = ManagedHeapMemoryReserved = VirtualMachineMemoryReserved = 0;
                 m_BytesUnloaded = false;
 
                 SectionType = new DynamicArray<MemorySectionType>(Count, Allocator.Persistent, true);
@@ -264,51 +256,19 @@ namespace Unity.MemoryProfiler.Editor
                 m_MinAddress = StartAddress[0];
                 m_MaxAddress = StartAddress[Count - 1] + (ulong)m_BytesReadOp.Count(Count - 1);
 
-                var foundLastAssumedActiveHeap = false;
-                var foundFirstAssumedActiveHeap = false;
                 for (long i = Count - 1; i >= 0; i--)
                 {
                     if (readStackMemory)
                         StackMemoryReserved += SectionSize[i];
+                    else if (SectionType[i] == MemorySectionType.GarbageCollector)
+                        ManagedHeapMemoryReserved += SectionSize[i];
                     else
-                    {
-                        if (SectionType[i] == MemorySectionType.GarbageCollector)
-                        {
-                            ManagedHeapMemoryReserved += SectionSize[i];
-                            if (!foundLastAssumedActiveHeap)
-                            {
-                                FirstAssumedActiveHeapSectionIndex = i;
-                                LastAssumedActiveHeapSectionIndex = i;
-                                foundLastAssumedActiveHeap = true;
-                            }
-                            else if (!foundFirstAssumedActiveHeap && StartAddress[i] + SectionSize[i] + VMTools.X64ArchPtrSize > StartAddress[FirstAssumedActiveHeapSectionIndex])
-                            {
-                                FirstAssumedActiveHeapSectionIndex = i;
-                            }
-                            else
-                                foundFirstAssumedActiveHeap = true;
-                        }
-                        else
-                            VirtualMachineMemoryReserved += SectionSize[i];
-                    }
+                        VirtualMachineMemoryReserved += SectionSize[i];
                 }
                 metricsCollector.RecordLoadingPhase((readStackMemory ? "ManagedStacks" : "ManagedHeapSections") + ": calculated total reserved");
                 // Store populated values
                 metricsCollector.RecordManagedSectionDiagnostics(isHeap: readStackMemory, Count,
                     (long)(ManagedHeapMemoryReserved + VirtualMachineMemoryReserved));
-
-                if (foundFirstAssumedActiveHeap && foundLastAssumedActiveHeap)
-                {
-                    // Only upgrade the generic GCSection label - a v20+ per-generation label
-                    // (Gen0/Gen1/Gen2/LOH/POH/NonGC) is more specific and must survive this pass.
-                    for (long i = FirstAssumedActiveHeapSectionIndex; i <= LastAssumedActiveHeapSectionIndex; i++)
-                    {
-                        if (NamedHeapSectionType[i] == HeapSectionTypeNames.GCSection)
-                            NamedHeapSectionType[i] = HeapSectionTypeNames.ActiveGCSection;
-                    }
-                }
-                metricsCollector.RecordLoadingPhase((readStackMemory ? "ManagedStacks" : "ManagedHeapSections") + ": calculated active heap section");
-                TotalActiveManagedHeapSectionReserved = StartAddress[LastAssumedActiveHeapSectionIndex] + SectionSize[LastAssumedActiveHeapSectionIndex] - StartAddress[FirstAssumedActiveHeapSectionIndex];
 
                 metricsCollector.RecordLoadingPhase((readStackMemory ? "ManagedStacks" : "ManagedHeapSections") + ": constructor done");
             }

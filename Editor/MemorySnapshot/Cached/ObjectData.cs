@@ -795,7 +795,8 @@ namespace Unity.MemoryProfiler.Editor
 
                 // Cyclic struct layouts are forbidden so as soon as the parent's type matches the the Value Type owning the field,
                 // the full (nested) value type chain has been successfully reconsturced.
-                if (obj.m_data.managed.iType != valueTypeFieldOwningITypeDescription)
+                // A struct's static field of its own type is requested from that struct's Type object, which is not the nested value, even though its type matches.
+                if (obj.m_dataType == ObjectDataType.Type || obj.m_data.managed.iType != valueTypeFieldOwningITypeDescription)
                 {
                     // as long as the chain has not yet been reconstructed, recurse through the value type fields until it is.
                     // A static field's own top-level hop needs no subtraction here: the crawler already stores

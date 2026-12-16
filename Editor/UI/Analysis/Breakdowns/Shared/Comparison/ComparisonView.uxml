@@ -43,7 +43,7 @@
                     </engine:SortColumnDescriptions>
                 </engine:MultiColumnTreeView>
                 <Unity.MemoryProfiler.Editor.UI:PaginationControl name="comparison-view__pager" class="comparison-view__pager"/>
-                <editor:Toolbar name="comparison-view__footer-toolbar" class="comparison-view-base__footer-toolbar">
+                <editor:Toolbar name="comparison-view__footer-toolbar" class="table-view-base__footer-toolbar comparison-view-base__footer-toolbar">
                     <engine:VisualElement class="table-view-base__footer-toolbar__group table-view-base__footer-toolbar__rebuild-options">
                         <engine:Toggle name="comparison-view__toolbar__flatten-toggle"/>
                         <engine:Toggle name="comparison-view__toolbar__unchanged-toggle"/>

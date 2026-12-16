@@ -1,3 +1,4 @@
+using System;
 using System.IO;
 using System.Runtime.CompilerServices;
 using Unity.MemoryProfiler.Editor.UIContentData;
@@ -77,6 +78,21 @@ namespace Unity.MemoryProfiler.Editor
             GUILayout.EndVertical();
         }
 
+        static bool IsRelativeSnapshotPath(string path) => path.StartsWith(k_RootPathSignifier) || path.StartsWith(k_PathOneUpSignifier);
+
+        // Ends editing and the current GUI pass, so the text field doesn't report the rejected text again after the modal dialog.
+        internal static void RejectInvalidSnapshotPath(Func<bool> displayInvalidPathDialog)
+        {
+            GUIUtility.keyboardControl = 0;
+            if (displayInvalidPathDialog())
+            {
+                // in case this faulty path has actually been saved, fix it back to default
+                if (!IsRelativeSnapshotPath(MemoryProfilerSettings.MemorySnapshotStoragePath))
+                    MemoryProfilerSettings.ResetMemorySnapshotStoragePathToDefault();
+            }
+            GUIUtility.ExitGUI();
+        }
+
         static void PreferencesGUI()
         {
             float layoutMaxWidth = 500;
@@ -89,21 +105,13 @@ namespace Unity.MemoryProfiler.Editor
             GUILayout.Space(10);
             {
                 EditorGUI.BeginChangeCheck();
-                var prevControl = GUI.GetNameOfFocusedControl();
                 var val = EditorGUILayout.DelayedTextField(Content.SnapshotPathLabel, MemoryProfilerSettings.MemorySnapshotStoragePath);
 
                 if (EditorGUI.EndChangeCheck())
                 {
-                    if (!(val.StartsWith(k_RootPathSignifier) || val.StartsWith(k_PathOneUpSignifier)))
+                    if (!IsRelativeSnapshotPath(val))
                     {
-                        if (EditorUtilityCompatibilityHelper.DisplayDecisionDialog(Content.InvalidPathWindow, Content.OnlyRelativePaths, Content.OKButton))
-                        {
-                            GUI.FocusControl(prevControl);
-                            var currentlySavedPath = MemoryProfilerSettings.MemorySnapshotStoragePath;
-                            // in case this faulty path has actually been saved, fix it back to default
-                            if (!(currentlySavedPath.StartsWith(k_RootPathSignifier) || currentlySavedPath.StartsWith(k_PathOneUpSignifier)))
-                                MemoryProfilerSettings.ResetMemorySnapshotStoragePathToDefault();
-                        }
+                        RejectInvalidSnapshotPath(() => EditorUtilityCompatibilityHelper.DisplayDecisionDialog(Content.InvalidPathWindow, Content.OnlyRelativePaths, Content.OKButton));
                     }
                     else
                     {

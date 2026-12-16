@@ -47,7 +47,7 @@ namespace Unity.MemoryProfiler.Editor.UI
         }
 
 #if LIFECYCLE_APIS_AVAILABLE
-        [OnCodeUnloading]
+        [OnCodeDeinitializing]
         static void BeforeAssemblyUnloading()
         {
             ClearOnDomainUnload();
